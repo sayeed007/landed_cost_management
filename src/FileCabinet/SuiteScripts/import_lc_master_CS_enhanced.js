@@ -16,8 +16,8 @@
  * Version: 3.0 - Added Sync Item Receipts functionality
  * Date: Nov 2025
  */
-define(['N/currentRecord', 'N/record', 'N/search', 'N/log', 'N/ui/dialog', 'N/url', 'N/https'],
-    function (currentRecord, record, search, log, dialog, url, https) {
+define(['N/currentRecord', 'N/record', 'N/search', 'N/log', 'N/ui/dialog', 'N/url', 'N/https', './import_lc_master_lib'],
+    function (currentRecord, record, search, log, dialog, url, https, lcLib) {
 
         // ===========================
         // CONFIGURATION
@@ -1298,313 +1298,54 @@ define(['N/currentRecord', 'N/record', 'N/search', 'N/log', 'N/ui/dialog', 'N/ur
         }
 
         /**
-         * NEW: Calculates costs separately for each shipment/Item Receipt
-         * Formula per shipment:
-         * - Shipment Total Landed Cost = SUM(Landed Cost WHERE IR Ref = shipment IR)
-         * - Shipment Total Price = SUM(PO Rate × Qty Received WHERE IR Ref = shipment IR)
-         * - Landed Cost Ratio = Shipment Total Landed Cost / Shipment Total Price
-         * - Unit Landed Cost = PO Rate × Landed Cost Ratio
-         * - Total Unit Cost = PO Rate + Unit Landed Cost
-         * - Amount = Total Unit Cost × Qty Received
-         *
-         * @param {Object} rec - Current record
-         */
-        function calculateShipmentWiseCosts(rec) {
-            try {
-                log.debug('calculateShipmentWiseCosts', 'Starting shipment-wise calculation');
-
-                const totalLandedCost = parseFloat(rec.getValue({
-                    fieldId: CONFIG.FIELDS.TOTAL_LANDED_COST
-                })) || 0;
-
-                if (totalLandedCost === 0) {
-                    log.debug('calculateShipmentWiseCosts', 'Total Landed Cost is 0, skipping calculations');
-                    return;
-                }
-
-                const itemLineCount = rec.getLineCount({ sublistId: CONFIG.SUBLISTS.ITEMS });
-
-                if (itemLineCount === 0) {
-                    log.debug('calculateShipmentWiseCosts', 'No items to calculate');
-                    return;
-                }
-
-                // Step 1: Identify unique Item Receipts
-                const uniqueIRs = {};
-                for (let i = 0; i < itemLineCount; i++) {
-                    const irRef = rec.getSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                        line: i
-                    });
-
-                    if (irRef) {
-                        uniqueIRs[irRef] = true;
-                    }
-                }
-
-                const irIds = Object.keys(uniqueIRs);
-                log.debug('calculateShipmentWiseCosts', 'Found ' + irIds.length + ' unique Item Receipt(s)');
-
-                // If no IR references, fall back to single-shipment calculation
-                if (irIds.length === 0) {
-                    log.debug('calculateShipmentWiseCosts', 'No IR references found, using single-shipment calculation');
-                    calculateItemCosts(rec);
-                    return;
-                }
-
-                // Step 2: Calculate costs for each shipment
-                irIds.forEach(function (irId) {
-                    log.debug('calculateShipmentWiseCosts', 'Processing shipment IR: ' + irId);
-
-                    // Calculate total landed cost for this shipment
-                    let shipmentLandedCost = 0;
-                    const costLineCount = rec.getLineCount({ sublistId: CONFIG.SUBLISTS.LANDED_COST });
-
-                    for (let i = 0; i < costLineCount; i++) {
-                        const costIRRef = rec.getSublistValue({
-                            sublistId: CONFIG.SUBLISTS.LANDED_COST,
-                            fieldId: CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (costIRRef == irId) {
-                            const amount = parseFloat(rec.getSublistValue({
-                                sublistId: CONFIG.SUBLISTS.LANDED_COST,
-                                fieldId: CONFIG.LANDED_COST_FIELDS.AMOUNT,
-                                line: i
-                            })) || 0;
-
-                            shipmentLandedCost += amount;
-                        }
-                    }
-
-                    // Calculate total price for this shipment
-                    let shipmentTotalPrice = 0;
-
-                    for (let i = 0; i < itemLineCount; i++) {
-                        const itemIRRef = rec.getSublistValue({
-                            sublistId: CONFIG.SUBLISTS.ITEMS,
-                            fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (itemIRRef == irId) {
-                            const poRate = parseFloat(rec.getSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                                line: i
-                            })) || 0;
-
-                            const qtyReceived = parseFloat(rec.getSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                                line: i
-                            })) || 0;
-
-                            shipmentTotalPrice += (qtyReceived * poRate);
-                        }
-                    }
-
-                    if (shipmentTotalPrice === 0) {
-                        log.debug('calculateShipmentWiseCosts', 'Shipment ' + irId + ' has 0 total price, skipping');
-                        return;
-                    }
-
-                    // Calculate landed cost ratio for this shipment
-                    const landedCostRatio = shipmentLandedCost / shipmentTotalPrice;
-
-                    log.debug('calculateShipmentWiseCosts',
-                        'Shipment ' + irId +
-                        ': Landed Cost=' + shipmentLandedCost +
-                        ', Total Price=' + shipmentTotalPrice +
-                        ', Ratio=' + landedCostRatio.toFixed(4)
-                    );
-
-                    // Apply costs to items in this shipment
-                    for (let i = 0; i < itemLineCount; i++) {
-                        const itemIRRef = rec.getSublistValue({
-                            sublistId: CONFIG.SUBLISTS.ITEMS,
-                            fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (itemIRRef == irId) {
-                            const poRate = parseFloat(rec.getSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                                line: i
-                            })) || 0;
-
-                            const qtyReceived = parseFloat(rec.getSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                                line: i
-                            })) || 0;
-
-                            const unitLandedCost = poRate * landedCostRatio;
-                            const totalUnitCost = poRate + unitLandedCost;
-                            const amount = totalUnitCost * qtyReceived;
-
-                            log.debug('calculateShipmentWiseCosts',
-                                'Line ' + i +
-                                ': PO_RATE=' + poRate +
-                                ', QTY=' + qtyReceived +
-                                ', ULC=' + unitLandedCost.toFixed(2) +
-                                ', TUC=' + totalUnitCost.toFixed(2) +
-                                ', Amount=' + amount.toFixed(2)
-                            );
-
-                            rec.selectLine({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                line: i
-                            });
-
-                            rec.setCurrentSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.UNIT_LANDED_COST,
-                                value: unitLandedCost
-                            });
-
-                            rec.setCurrentSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.TOTAL_UNIT_COST,
-                                value: totalUnitCost
-                            });
-
-                            rec.setCurrentSublistValue({
-                                sublistId: CONFIG.SUBLISTS.ITEMS,
-                                fieldId: CONFIG.ITEMS_FIELDS.AMOUNT,
-                                value: amount
-                            });
-
-                            rec.commitLine({
-                                sublistId: CONFIG.SUBLISTS.ITEMS
-                            });
-                        }
-                    }
-                });
-
-                log.audit('calculateShipmentWiseCosts', 'Successfully calculated costs for ' + irIds.length + ' shipment(s)');
-
-            } catch (e) {
-                log.error('calculateShipmentWiseCosts', 'Error: ' + e.message);
-            }
-        }
-
-        /**
-         * Calculates and distributes landed costs to items (LEGACY - Single Shipment)
-         * Used when no Item Receipt references are present
+         * Allocates landed cost to the item lines using the shared allocation rules
+         * (per Item Receipt shipment, unassigned costs spread by value).
          * @param {Object} rec - Current record
          */
         function calculateItemCosts(rec) {
             try {
-                log.debug('calculateItemCosts', 'Starting single-shipment calculation');
+                const itemsSublistId = CONFIG.SUBLISTS.ITEMS;
+                const costsSublistId = CONFIG.SUBLISTS.LANDED_COST;
+                const itemFields = CONFIG.ITEMS_FIELDS;
+                const costFields = CONFIG.LANDED_COST_FIELDS;
+                const read = function (sublistId, fieldId, line) {
+                    return rec.getSublistValue({ sublistId: sublistId, fieldId: fieldId, line: line });
+                };
 
-                const totalLandedCost = parseFloat(rec.getValue({
-                    fieldId: CONFIG.FIELDS.TOTAL_LANDED_COST
-                })) || 0;
-
-                if (totalLandedCost === 0) {
-                    log.debug('calculateItemCosts', 'Total Landed Cost is 0, skipping calculations');
-                    return;
-                }
-
-                const lineCount = rec.getLineCount({ sublistId: CONFIG.SUBLISTS.ITEMS });
-
-                if (lineCount === 0) {
-                    log.debug('calculateItemCosts', 'No items to calculate');
-                    return;
-                }
-
-                let totalPrice = 0;
-
-                for (let i = 0; i < lineCount; i++) {
-                    const poRate = parseFloat(rec.getSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                        line: i
-                    })) || 0;
-
-                    const qtyReceived = getAllocationQuantity(rec, i);
-
-                    totalPrice += (qtyReceived * poRate);
-                }
-
-                if (totalPrice === 0) {
-                    log.debug('calculateItemCosts', 'Total Price is 0, cannot calculate');
-                    return;
-                }
-
-                log.debug('calculateItemCosts', 'Total Landed Cost: ' + totalLandedCost + ', Total Price: ' + totalPrice);
-
-                for (let i = 0; i < lineCount; i++) {
-                    const poRate = parseFloat(rec.getSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                        line: i
-                    })) || 0;
-
-                    const qtyReceived = getAllocationQuantity(rec, i);
-
-                    const unitLandedCost = (totalLandedCost / totalPrice) * poRate;
-                    const totalUnitCost = unitLandedCost + poRate;
-                    const amount = totalUnitCost * qtyReceived;
-
-                    log.debug('calculateItemCosts', 'Line ' + i + ': PO_RATE=' + poRate + ', QTY=' + qtyReceived + ', ULC=' + unitLandedCost.toFixed(2) + ', TUC=' + totalUnitCost.toFixed(2) + ', Amount=' + amount.toFixed(2));
-
-                    rec.selectLine({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        line: i
-                    });
-
-                    rec.setCurrentSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.UNIT_LANDED_COST,
-                        value: unitLandedCost
-                    });
-
-                    rec.setCurrentSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.TOTAL_UNIT_COST,
-                        value: totalUnitCost
-                    });
-
-                    rec.setCurrentSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.AMOUNT,
-                        value: amount
-                    });
-
-                    rec.commitLine({
-                        sublistId: CONFIG.SUBLISTS.ITEMS
+                const items = [];
+                for (let i = 0; i < rec.getLineCount({ sublistId: itemsSublistId }); i++) {
+                    items.push({
+                        qtyReceived: read(itemsSublistId, itemFields.QTY_RECEIVED, i),
+                        qtyExpected: read(itemsSublistId, itemFields.QTY_EXPECTED, i),
+                        poRate: read(itemsSublistId, itemFields.PO_RATE, i),
+                        irRef: read(itemsSublistId, itemFields.ITEM_RECEIPT_REF, i)
                     });
                 }
 
-                log.debug('calculateItemCosts', 'Successfully calculated costs for ' + lineCount + ' items');
+                const costs = [];
+                for (let i = 0; i < rec.getLineCount({ sublistId: costsSublistId }); i++) {
+                    costs.push({
+                        amount: read(costsSublistId, costFields.AMOUNT, i),
+                        irRef: read(costsSublistId, costFields.ITEM_RECEIPT_REF, i)
+                    });
+                }
 
+                lcLib.allocate(items, costs).forEach(function (result, line) {
+                    rec.selectLine({ sublistId: itemsSublistId, line: line });
+                    [['UNIT_LANDED_COST', result.unitLandedCost],
+                        ['TOTAL_UNIT_COST', result.totalUnitCost],
+                        ['AMOUNT', result.amount]].forEach(function (pair) {
+                        rec.setCurrentSublistValue({
+                            sublistId: itemsSublistId,
+                            fieldId: itemFields[pair[0]],
+                            value: pair[1]
+                        });
+                    });
+                    rec.commitLine({ sublistId: itemsSublistId });
+                });
             } catch (e) {
                 log.error('calculateItemCosts', 'Error: ' + e.message);
             }
-        }
-
-        function getAllocationQuantity(rec, line) {
-            const qtyReceived = parseFloat(rec.getSublistValue({
-                sublistId: CONFIG.SUBLISTS.ITEMS,
-                fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                line: line
-            })) || 0;
-            const receiptRef = rec.getSublistValue({
-                sublistId: CONFIG.SUBLISTS.ITEMS,
-                fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                line: line
-            });
-            if (receiptRef) return qtyReceived;
-            return parseFloat(rec.getSublistValue({
-                sublistId: CONFIG.SUBLISTS.ITEMS,
-                fieldId: CONFIG.ITEMS_FIELDS.QTY_EXPECTED,
-                line: line
-            })) || qtyReceived;
         }
 
         /**
@@ -1622,31 +1363,7 @@ define(['N/currentRecord', 'N/record', 'N/search', 'N/log', 'N/ui/dialog', 'N/ur
                 calculateTotalLandedCost(rec);
 
                 console.log('Step 2: Calculating Item Costs...');
-
-                // Check if we have Item Receipt references
-                const itemLineCount = rec.getLineCount({ sublistId: CONFIG.SUBLISTS.ITEMS });
-                let hasIRReferences = false;
-
-                for (let i = 0; i < itemLineCount; i++) {
-                    const irRef = rec.getSublistValue({
-                        sublistId: CONFIG.SUBLISTS.ITEMS,
-                        fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                        line: i
-                    });
-
-                    if (irRef) {
-                        hasIRReferences = true;
-                        break;
-                    }
-                }
-
-                if (hasIRReferences) {
-                    console.log('Multi-shipment mode detected - calculating costs per shipment...');
-                    calculateShipmentWiseCosts(rec);
-                } else {
-                    console.log('Single-shipment mode - calculating costs for all items together...');
-                    calculateItemCosts(rec);
-                }
+                calculateItemCosts(rec);
 
                 console.log('=== CALCULATION COMPLETED ===');
 

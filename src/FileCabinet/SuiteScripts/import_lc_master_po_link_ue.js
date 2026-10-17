@@ -19,8 +19,8 @@
  * Version: 1.0
  * Date: January 2025
  */
-define(['N/record', 'N/search', 'N/log', 'N/runtime'],
-    function (record, search, log, runtime) {
+define(['N/record', 'N/search', 'N/log', 'N/runtime', './import_lc_master_lib'],
+    function (record, search, log, runtime, lcLib) {
 
         // ===========================
         // CONFIGURATION
@@ -53,7 +53,8 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime'],
             },
             LANDED_COST_FIELDS: {
                 PARENT: 'custrecord_lc_master_landed_cost',
-                AMOUNT: 'custrecord_lc_cost_amount'
+                AMOUNT: 'custrecord_lc_cost_amount',
+                ITEM_RECEIPT_REF: 'custrecord_lc_cost_item_receipt_ref'
             },
             TOTAL_LANDED_COST: 'custrecord_lc_master_total_landed_cost',
             PO_VALUE: 'custrecord_lc_master_po_value',
@@ -74,78 +75,56 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime'],
             }
         }
 
-        function toNumber(value) {
-            if (value === null || value === undefined || value === '') return 0;
-            const parsed = Number(String(value).replace(/,/g, ''));
-            return Number.isFinite(parsed) ? parsed : 0;
-        }
+        const toNumber = lcLib.toNumber;
 
         function recalculateItemCosts(lcMasterRecord) {
             const itemSublist = CONFIG.SUBLISTS.ITEMS;
             const lineCount = lcMasterRecord.getLineCount({ sublistId: itemSublist });
             const parentId = String(lcMasterRecord.id || '').trim();
-            let totalLandedCost = 0;
+            const costs = [];
 
             if (parentId) {
                 search.create({
                     type: 'customrecord_lc_master_landed_cost',
                     filters: [[CONFIG.LANDED_COST_FIELDS.PARENT, 'anyof', parentId]],
-                    columns: [CONFIG.LANDED_COST_FIELDS.AMOUNT]
+                    columns: [CONFIG.LANDED_COST_FIELDS.AMOUNT, CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF]
                 }).run().each(function (result) {
-                    totalLandedCost += toNumber(result.getValue({ name: CONFIG.LANDED_COST_FIELDS.AMOUNT }));
+                    costs.push({
+                        amount: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.AMOUNT }),
+                        irRef: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF })
+                    });
                     return true;
                 });
             }
 
+            const totalLandedCost = costs.reduce(function (sum, cost) { return sum + toNumber(cost.amount); }, 0);
             const poValue = toNumber(lcMasterRecord.getValue({ fieldId: CONFIG.PO_VALUE }));
             lcMasterRecord.setValue({ fieldId: CONFIG.TOTAL_LANDED_COST, value: totalLandedCost });
             lcMasterRecord.setValue({ fieldId: CONFIG.FINAL_AMOUNT, value: poValue + totalLandedCost });
 
-            const lines = [];
-            let totalPrice = 0;
+            const items = [];
             for (let line = 0; line < lineCount; line += 1) {
-                const quantityReceived = toNumber(lcMasterRecord.getSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.QTY_RECEIVED,
-                    line
-                }));
-                const quantityExpected = toNumber(lcMasterRecord.getSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.QTY_EXPECTED,
-                    line
-                }));
-                const quantity = quantityReceived || quantityExpected;
-                const poRate = toNumber(lcMasterRecord.getSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.PO_RATE,
-                    line
-                }));
-                lines.push({ line, quantity, poRate });
-                totalPrice += quantity * poRate;
+                const get = function (fieldId) {
+                    return lcMasterRecord.getSublistValue({ sublistId: itemSublist, fieldId: fieldId, line: line });
+                };
+                items.push({
+                    qtyReceived: get(CONFIG.ITEM_FIELDS.QTY_RECEIVED),
+                    qtyExpected: get(CONFIG.ITEM_FIELDS.QTY_EXPECTED),
+                    poRate: get(CONFIG.ITEM_FIELDS.PO_RATE),
+                    irRef: get(CONFIG.ITEM_FIELDS.ITEM_RECEIPT_REF)
+                });
             }
 
-            lines.forEach(function (itemLine) {
-                const unitLandedCost = totalPrice > 0 ? (totalLandedCost / totalPrice) * itemLine.poRate : 0;
-                const totalUnitCost = itemLine.poRate + unitLandedCost;
-                const amount = totalUnitCost * itemLine.quantity;
-
-                lcMasterRecord.setSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.UNIT_LANDED_COST,
-                    line: itemLine.line,
-                    value: unitLandedCost
-                });
-                lcMasterRecord.setSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.TOTAL_UNIT_COST,
-                    line: itemLine.line,
-                    value: totalUnitCost
-                });
-                lcMasterRecord.setSublistValue({
-                    sublistId: itemSublist,
-                    fieldId: CONFIG.ITEM_FIELDS.AMOUNT,
-                    line: itemLine.line,
-                    value: amount
+            lcLib.allocate(items, costs).forEach(function (result, line) {
+                [['UNIT_LANDED_COST', result.unitLandedCost],
+                    ['TOTAL_UNIT_COST', result.totalUnitCost],
+                    ['AMOUNT', result.amount]].forEach(function (pair) {
+                    lcMasterRecord.setSublistValue({
+                        sublistId: itemSublist,
+                        fieldId: CONFIG.ITEM_FIELDS[pair[0]],
+                        line: line,
+                        value: pair[1]
+                    });
                 });
             });
         }

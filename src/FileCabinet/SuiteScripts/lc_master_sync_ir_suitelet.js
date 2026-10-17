@@ -18,8 +18,8 @@
  * Date: January 2025
  */
 
-define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect'],
-    function (record, search, log, runtime, redirect) {
+define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect', './import_lc_master_lib'],
+    function (record, search, log, runtime, redirect, lcLib) {
 
         // ===========================
         // CONFIGURATION
@@ -125,7 +125,7 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect'],
                 });
 
                 // Step 4: Recalculate costs on fresh LC Master
-                recalculateLCMasterCosts(lcMasterRecordFresh, landedCostsToSync);
+                recalculateLCMasterCosts(lcMasterRecordFresh);
 
                 // Step 5: Save LC Master with retry on optimistic lock
                 let savedId;
@@ -143,7 +143,7 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect'],
                                     isDynamic: false
                                 });
                                 // re-run your recalculation to repopulate fields before retry if needed
-                                recalculateLCMasterCosts(lcMasterRecordFresh, landedCostsToSync);
+                                recalculateLCMasterCosts(lcMasterRecordFresh);
                                 continue;
                             }
                         }
@@ -794,297 +794,58 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect'],
         }
 
         /**
-         * Recalculate costs on LC Master after sync
+         * Refreshes Total Landed Cost, Final Amount and per-item costs using the shared allocation rules.
          * @param {Object} lcMasterRecord - LC Master record
-         * @param {Array} syncedCosts - Array of synced cost objects
          */
-        function recalculateLCMasterCosts(lcMasterRecord, syncedCosts) {
+        function recalculateLCMasterCosts(lcMasterRecord) {
             const methodName = 'recalculateLCMasterCosts';
 
             try {
-                // Get unique Item Receipt IDs from synced costs
-                const uniqueIRIds = [...new Set(syncedCosts.map(cost => cost.itemReceiptId))];
+                const itemsSublistId = CONFIG.SUBLISTS.ITEMS;
+                const costsSublistId = CONFIG.SUBLISTS.LANDED_COST;
+                const itemFields = CONFIG.ITEMS_FIELDS;
+                const costFields = CONFIG.LANDED_COST_FIELDS;
+                const read = function (sublistId, fieldId, line) {
+                    return lcMasterRecord.getSublistValue({ sublistId: sublistId, fieldId: fieldId, line: line });
+                };
 
-                log.audit(methodName,
-                    'Recalculating costs for ' + uniqueIRIds.length + ' Item Receipt(s)');
+                const costs = [];
+                for (let i = 0; i < lcMasterRecord.getLineCount({ sublistId: costsSublistId }); i++) {
+                    costs.push({
+                        amount: read(costsSublistId, costFields.AMOUNT, i),
+                        irRef: read(costsSublistId, costFields.ITEM_RECEIPT_REF, i)
+                    });
+                }
+                const totalLandedCost = costs.reduce(function (sum, cost) { return sum + lcLib.toNumber(cost.amount); }, 0);
+                const poValue = lcLib.toNumber(lcMasterRecord.getValue({ fieldId: CONFIG.LC_MASTER_FIELDS.PO_VALUE }));
 
-                // Calculate total landed cost from all costs
-                let totalLandedCost = 0;
-                const landedCostSublistId = CONFIG.SUBLISTS.LANDED_COST;
-                const lineCount = lcMasterRecord.getLineCount({ sublistId: landedCostSublistId });
+                lcMasterRecord.setValue({ fieldId: CONFIG.LC_MASTER_FIELDS.TOTAL_LANDED_COST, value: totalLandedCost });
+                lcMasterRecord.setValue({ fieldId: CONFIG.LC_MASTER_FIELDS.FINAL_AMOUNT, value: poValue + totalLandedCost });
 
-                for (let i = 0; i < lineCount; i++) {
-                    const amount = parseFloat(lcMasterRecord.getSublistValue({
-                        sublistId: landedCostSublistId,
-                        fieldId: CONFIG.LANDED_COST_FIELDS.AMOUNT,
-                        line: i
-                    })) || 0;
-                    totalLandedCost += amount;
+                const items = [];
+                for (let i = 0; i < lcMasterRecord.getLineCount({ sublistId: itemsSublistId }); i++) {
+                    items.push({
+                        qtyReceived: read(itemsSublistId, itemFields.QTY_RECEIVED, i),
+                        qtyExpected: read(itemsSublistId, itemFields.QTY_EXPECTED, i),
+                        poRate: read(itemsSublistId, itemFields.PO_RATE, i),
+                        irRef: read(itemsSublistId, itemFields.ITEM_RECEIPT_REF, i)
+                    });
                 }
 
-                // Update total landed cost field
-                lcMasterRecord.setValue({
-                    fieldId: CONFIG.LC_MASTER_FIELDS.TOTAL_LANDED_COST,
-                    value: totalLandedCost
+                lcLib.allocate(items, costs).forEach(function (result, line) {
+                    [['UNIT_LANDED_COST', result.unitLandedCost],
+                        ['TOTAL_UNIT_COST', result.totalUnitCost],
+                        ['AMOUNT', result.amount]].forEach(function (pair) {
+                        lcMasterRecord.setSublistValue({
+                            sublistId: itemsSublistId,
+                            fieldId: itemFields[pair[0]],
+                            line: line,
+                            value: pair[1]
+                        });
+                    });
                 });
-
-                // Calculate and set FINAL_AMOUNT = PO_VALUE + TOTAL_LANDED_COST
-                const poValue = lcMasterRecord.getValue({
-                    fieldId: CONFIG.LC_MASTER_FIELDS.PO_VALUE
-                });
-                const finalAmount = (parseFloat(poValue) || 0) + totalLandedCost;
-
-                lcMasterRecord.setValue({
-                    fieldId: CONFIG.LC_MASTER_FIELDS.FINAL_AMOUNT,
-                    value: finalAmount
-                });
-
-                log.debug(methodName, 'Total landed cost: ' + totalLandedCost + ', PO Value: ' + poValue + ', Final Amount: ' + finalAmount);
-
-                // Recalculate item costs based on shipments
-                if (uniqueIRIds.length > 1) {
-                    // Multi-shipment calculation
-                    calculateMultiShipmentCosts(lcMasterRecord, uniqueIRIds, totalLandedCost);
-                } else {
-                    // Single shipment calculation
-                    calculateSingleShipmentCosts(lcMasterRecord, totalLandedCost);
-                }
-
-                log.audit(methodName, 'Cost recalculation completed');
-
             } catch (e) {
                 log.error(methodName, 'Error recalculating costs: ' + e.message);
-            }
-        }
-
-        /**
-         * Calculate costs for multiple shipments
-         * @param {Object} lcMasterRecord - LC Master record
-         * @param {Array} irIds - Array of Item Receipt IDs
-         * @param {Number} totalLandedCost - Total landed cost
-         */
-        function calculateMultiShipmentCosts(lcMasterRecord, irIds, totalLandedCost) {
-            const methodName = 'calculateMultiShipmentCosts';
-
-            try {
-                const itemsSublistId = CONFIG.SUBLISTS.ITEMS;
-                const landedCostSublistId = CONFIG.SUBLISTS.LANDED_COST;
-
-                // Process each shipment
-                irIds.forEach(function (irId) {
-                    // Get landed costs for this shipment
-                    let shipmentLandedCost = 0;
-                    const costLineCount = lcMasterRecord.getLineCount({ sublistId: landedCostSublistId });
-
-                    for (let i = 0; i < costLineCount; i++) {
-                        const costIrRef = lcMasterRecord.getSublistValue({
-                            sublistId: landedCostSublistId,
-                            fieldId: CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (costIrRef == irId) {
-                            const amount = parseFloat(lcMasterRecord.getSublistValue({
-                                sublistId: landedCostSublistId,
-                                fieldId: CONFIG.LANDED_COST_FIELDS.AMOUNT,
-                                line: i
-                            })) || 0;
-                            shipmentLandedCost += amount;
-                        }
-                    }
-
-                    log.debug(methodName,
-                        'Shipment ' + irId + ' landed cost: ' + shipmentLandedCost);
-
-                    // Calculate total price for this shipment's items
-                    let shipmentTotalPrice = 0;
-                    const itemLineCount = lcMasterRecord.getLineCount({ sublistId: itemsSublistId });
-
-                    for (let i = 0; i < itemLineCount; i++) {
-                        const itemIrRef = lcMasterRecord.getSublistValue({
-                            sublistId: itemsSublistId,
-                            fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (itemIrRef == irId) {
-                            const poRate = parseFloat(lcMasterRecord.getSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                                line: i
-                            })) || 0;
-
-                            const qtyReceived = parseFloat(lcMasterRecord.getSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                                line: i
-                            })) || 0;
-
-                            shipmentTotalPrice += (qtyReceived * poRate);
-                        }
-                    }
-
-                    if (shipmentTotalPrice === 0) {
-                        log.debug(methodName,
-                            'Shipment ' + irId + ' has no value, skipping cost allocation');
-                        return;
-                    }
-
-                    const landedCostRatio = shipmentLandedCost / shipmentTotalPrice;
-
-                    log.debug(methodName,
-                        'Shipment ' + irId + ' - Total Price: ' + shipmentTotalPrice +
-                        ', LC Ratio: ' + landedCostRatio.toFixed(4));
-
-                    // Apply costs to items in this shipment
-                    for (let i = 0; i < itemLineCount; i++) {
-                        const itemIrRef = lcMasterRecord.getSublistValue({
-                            sublistId: itemsSublistId,
-                            fieldId: CONFIG.ITEMS_FIELDS.ITEM_RECEIPT_REF,
-                            line: i
-                        });
-
-                        if (itemIrRef == irId) {
-                            const poRate = parseFloat(lcMasterRecord.getSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                                line: i
-                            })) || 0;
-
-                            const qtyReceived = parseFloat(lcMasterRecord.getSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                                line: i
-                            })) || 0;
-
-                            const unitLandedCost = poRate * landedCostRatio;
-                            const totalUnitCost = poRate + unitLandedCost;
-                            const amount = totalUnitCost * qtyReceived;
-
-                            lcMasterRecord.setSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.UNIT_LANDED_COST,
-                                value: unitLandedCost,
-                                line: i
-                            });
-
-                            lcMasterRecord.setSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.TOTAL_UNIT_COST,
-                                value: totalUnitCost,
-                                line: i
-                            });
-
-                            lcMasterRecord.setSublistValue({
-                                sublistId: itemsSublistId,
-                                fieldId: CONFIG.ITEMS_FIELDS.AMOUNT,
-                                value: amount,
-                                line: i
-                            });
-
-                            log.debug(methodName,
-                                'Item line ' + i +
-                                ' - ULC: ' + unitLandedCost.toFixed(2) +
-                                ', TUC: ' + totalUnitCost.toFixed(2));
-                        }
-                    }
-                });
-
-            } catch (e) {
-                log.error(methodName, 'Error: ' + e.message);
-            }
-        }
-
-        /**
-         * Calculate costs for single shipment
-         * @param {Object} lcMasterRecord - LC Master record
-         * @param {Number} totalLandedCost - Total landed cost
-         */
-        function calculateSingleShipmentCosts(lcMasterRecord, totalLandedCost) {
-            const methodName = 'calculateSingleShipmentCosts';
-
-            try {
-                const itemsSublistId = CONFIG.SUBLISTS.ITEMS;
-                const lineCount = lcMasterRecord.getLineCount({ sublistId: itemsSublistId });
-
-                // Calculate total price
-                let totalPrice = 0;
-
-                for (let i = 0; i < lineCount; i++) {
-                    const poRate = parseFloat(lcMasterRecord.getSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                        line: i
-                    })) || 0;
-
-                    const qtyReceived = parseFloat(lcMasterRecord.getSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                        line: i
-                    })) || 0;
-
-                    totalPrice += (qtyReceived * poRate);
-                }
-
-                if (totalPrice === 0) {
-                    log.debug(methodName, 'Total price is 0, cannot calculate');
-                    return;
-                }
-
-                log.debug(methodName,
-                    'Single shipment - Total LC: ' + totalLandedCost +
-                    ', Total Price: ' + totalPrice);
-
-                // Apply costs to all items
-                for (let i = 0; i < lineCount; i++) {
-                    const poRate = parseFloat(lcMasterRecord.getSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.PO_RATE,
-                        line: i
-                    })) || 0;
-
-                    const qtyReceived = parseFloat(lcMasterRecord.getSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.QTY_RECEIVED,
-                        line: i
-                    })) || 0;
-
-                    const unitLandedCost = (totalLandedCost / totalPrice) * poRate;
-                    const totalUnitCost = unitLandedCost + poRate;
-                    const amount = totalUnitCost * qtyReceived;
-
-                    lcMasterRecord.setSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.UNIT_LANDED_COST,
-                        value: unitLandedCost,
-                        line: i
-                    });
-
-                    lcMasterRecord.setSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.TOTAL_UNIT_COST,
-                        value: totalUnitCost,
-                        line: i
-                    });
-
-                    lcMasterRecord.setSublistValue({
-                        sublistId: itemsSublistId,
-                        fieldId: CONFIG.ITEMS_FIELDS.AMOUNT,
-                        value: amount,
-                        line: i
-                    });
-
-                    log.debug(methodName,
-                        'Item line ' + i +
-                        ' - ULC: ' + unitLandedCost.toFixed(2) +
-                        ', TUC: ' + totalUnitCost.toFixed(2));
-                }
-
-                log.audit(methodName,
-                    'Successfully calculated costs for ' + lineCount + ' item(s)');
-
-            } catch (e) {
-                log.error(methodName, 'Error: ' + e.message);
             }
         }
 
