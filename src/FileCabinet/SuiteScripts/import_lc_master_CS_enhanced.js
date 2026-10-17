@@ -56,7 +56,7 @@ define(['N/currentRecord', 'N/record', 'N/search', 'N/log', 'N/ui/dialog', 'N/ur
                 UNIT_LANDED_COST: 'custrecord_unit_landed_cost_lc_master',
                 TOTAL_UNIT_COST: 'custrecord_total_unit_cost_lc_master',
                 AMOUNT: 'custrecord_amount_lc_master',
-                ITEM_RECEIPT_REF: 'custrecord_lc_item_receipt_ref',
+                ITEM_RECEIPT_REF: 'custrecord_grn_number_lc_master',
                 SHIPMENT_NO: 'custrecord_lc_item_shipment_no'
             },
             LANDED_COST_FIELDS: {

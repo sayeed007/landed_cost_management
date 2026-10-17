@@ -88,7 +88,7 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', './import_lc_master_lib'],
                 AMOUNT: 'custrecord_amount_lc_master',
                 CURRENCY: 'custrecord_lc_item_currency',
                 EXCHANGE_RATE: 'custrecord_lc_item_exchange_rate',
-                ITEM_RECEIPT_REF: 'custrecord_lc_item_receipt_ref',
+                ITEM_RECEIPT_REF: 'custrecord_grn_number_lc_master',
                 SHIPMENT_NO: 'custrecord_lc_item_shipment_no'
             },
             LANDED_COST_FIELDS: {

@@ -49,7 +49,8 @@ define([], function () {
         costs.forEach(function (cost) {
             const amount = toNumber(cost.amount);
             const group = cost.irRef ? String(cost.irRef) : '';
-            if (group && Object.prototype.hasOwnProperty.call(groupValue, group)) {
+            // a shipment with no value cannot carry its cost, so that cost is shared instead of lost
+            if (group && groupValue[group] > 0) {
                 groupCost[group] = (groupCost[group] || 0) + amount;
             } else {
                 sharedCost += amount;

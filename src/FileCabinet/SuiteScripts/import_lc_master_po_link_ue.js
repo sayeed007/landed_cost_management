@@ -45,7 +45,7 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', './import_lc_master_lib'],
             ITEM_FIELDS: {
                 QTY_RECEIVED: 'custrecord_qty_received_lc_master',
                 QTY_EXPECTED: 'custrecord_qty_expected_lc_master',
-                ITEM_RECEIPT_REF: 'custrecord_lc_item_receipt_ref',
+                ITEM_RECEIPT_REF: 'custrecord_grn_number_lc_master',
                 PO_RATE: 'custrecord_po_rate_lc_master',
                 UNIT_LANDED_COST: 'custrecord_unit_landed_cost_lc_master',
                 TOTAL_UNIT_COST: 'custrecord_total_unit_cost_lc_master',
@@ -69,64 +69,22 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', './import_lc_master_lib'],
             if (context.type === context.UserEventType.DELETE) return;
 
             try {
-                recalculateItemCosts(context.newRecord);
+                recalculateHeaderTotals(context.newRecord);
             } catch (e) {
-                log.error('beforeSubmit', 'Could not recalculate Import LC Master item costs: ' + e.message);
+                log.error('beforeSubmit', 'Could not recalculate Import LC Master totals: ' + e.message);
             }
         }
 
         const toNumber = lcLib.toNumber;
 
-        function recalculateItemCosts(lcMasterRecord) {
-            const itemSublist = CONFIG.SUBLISTS.ITEMS;
-            const lineCount = lcMasterRecord.getLineCount({ sublistId: itemSublist });
+        function recalculateHeaderTotals(lcMasterRecord) {
             const parentId = String(lcMasterRecord.id || '').trim();
-            const costs = [];
-
-            if (parentId) {
-                search.create({
-                    type: 'customrecord_lc_master_landed_cost',
-                    filters: [[CONFIG.LANDED_COST_FIELDS.PARENT, 'anyof', parentId]],
-                    columns: [CONFIG.LANDED_COST_FIELDS.AMOUNT, CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF]
-                }).run().each(function (result) {
-                    costs.push({
-                        amount: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.AMOUNT }),
-                        irRef: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF })
-                    });
-                    return true;
-                });
-            }
-
-            const totalLandedCost = costs.reduce(function (sum, cost) { return sum + toNumber(cost.amount); }, 0);
+            const totalLandedCost = parentId ? loadCosts(parentId).reduce(function (sum, cost) {
+                return sum + toNumber(cost.amount);
+            }, 0) : 0;
             const poValue = toNumber(lcMasterRecord.getValue({ fieldId: CONFIG.PO_VALUE }));
             lcMasterRecord.setValue({ fieldId: CONFIG.TOTAL_LANDED_COST, value: totalLandedCost });
             lcMasterRecord.setValue({ fieldId: CONFIG.FINAL_AMOUNT, value: poValue + totalLandedCost });
-
-            const items = [];
-            for (let line = 0; line < lineCount; line += 1) {
-                const get = function (fieldId) {
-                    return lcMasterRecord.getSublistValue({ sublistId: itemSublist, fieldId: fieldId, line: line });
-                };
-                items.push({
-                    qtyReceived: get(CONFIG.ITEM_FIELDS.QTY_RECEIVED),
-                    qtyExpected: get(CONFIG.ITEM_FIELDS.QTY_EXPECTED),
-                    poRate: get(CONFIG.ITEM_FIELDS.PO_RATE),
-                    irRef: get(CONFIG.ITEM_FIELDS.ITEM_RECEIPT_REF)
-                });
-            }
-
-            lcLib.allocate(items, costs).forEach(function (result, line) {
-                [['UNIT_LANDED_COST', result.unitLandedCost],
-                    ['TOTAL_UNIT_COST', result.totalUnitCost],
-                    ['AMOUNT', result.amount]].forEach(function (pair) {
-                    lcMasterRecord.setSublistValue({
-                        sublistId: itemSublist,
-                        fieldId: CONFIG.ITEM_FIELDS[pair[0]],
-                        line: line,
-                        value: pair[1]
-                    });
-                });
-            });
         }
 
         // ===========================
@@ -217,69 +175,61 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', './import_lc_master_lib'],
         }
 
         function persistItemCosts(lcMasterId) {
-            log.audit('persistItemCosts', 'Starting child-row cost persistence for Import LC Master ' + lcMasterId);
             try {
-                const totalLandedCost = getLandedCostTotal(lcMasterId);
-                log.audit('persistItemCosts', 'Landed cost total for Import LC Master ' + lcMasterId + ': ' + totalLandedCost);
-                const itemRows = [];
-                let totalPrice = 0;
+                const costs = loadCosts(lcMasterId);
+                const rows = [];
 
-                const itemSearch = search.create({
+                search.create({
                     type: CONFIG.RECORDS.LC_MASTER_ITEMS,
                     filters: [['custrecord_lc_item_parent', 'anyof', lcMasterId]],
                     columns: [
-                        search.createColumn({ name: 'internalid' }),
-                        search.createColumn({ name: CONFIG.ITEM_FIELDS.QTY_RECEIVED }),
-                        search.createColumn({ name: CONFIG.ITEM_FIELDS.QTY_EXPECTED }),
-                        search.createColumn({ name: CONFIG.ITEM_FIELDS.PO_RATE })
+                        CONFIG.ITEM_FIELDS.QTY_RECEIVED,
+                        CONFIG.ITEM_FIELDS.QTY_EXPECTED,
+                        CONFIG.ITEM_FIELDS.PO_RATE,
+                        CONFIG.ITEM_FIELDS.ITEM_RECEIPT_REF
                     ]
-                });
-                log.audit('persistItemCosts', 'Searching child rows for Import LC Master ' + lcMasterId);
-                itemSearch.run().each(function (result) {
-                    const quantityReceived = toNumber(result.getValue({ name: CONFIG.ITEM_FIELDS.QTY_RECEIVED }));
-                    const quantityExpected = toNumber(result.getValue({ name: CONFIG.ITEM_FIELDS.QTY_EXPECTED }));
-                    const quantity = quantityReceived || quantityExpected;
-                    const poRate = toNumber(result.getValue({ name: CONFIG.ITEM_FIELDS.PO_RATE }));
-                    itemRows.push({ id: result.id, quantity: quantity, poRate: poRate });
-                    totalPrice += quantity * poRate;
+                }).run().each(function (result) {
+                    rows.push({
+                        id: result.id,
+                        qtyReceived: result.getValue({ name: CONFIG.ITEM_FIELDS.QTY_RECEIVED }),
+                        qtyExpected: result.getValue({ name: CONFIG.ITEM_FIELDS.QTY_EXPECTED }),
+                        poRate: result.getValue({ name: CONFIG.ITEM_FIELDS.PO_RATE }),
+                        irRef: result.getValue({ name: CONFIG.ITEM_FIELDS.ITEM_RECEIPT_REF })
+                    });
                     return true;
                 });
 
-                log.audit('persistItemCosts', 'Found ' + itemRows.length + ' child item row(s), total PO price ' + totalPrice);
-                if (totalPrice <= 0) return;
-
-                itemRows.forEach(function (itemRow) {
-                    const unitLandedCost = (totalLandedCost / totalPrice) * itemRow.poRate;
-                    const totalUnitCost = itemRow.poRate + unitLandedCost;
+                lcLib.allocate(rows, costs).forEach(function (result, index) {
                     record.submitFields({
                         type: CONFIG.RECORDS.LC_MASTER_ITEMS,
-                        id: itemRow.id,
+                        id: rows[index].id,
                         values: {
-                            [CONFIG.ITEM_FIELDS.UNIT_LANDED_COST]: unitLandedCost,
-                            [CONFIG.ITEM_FIELDS.TOTAL_UNIT_COST]: totalUnitCost,
-                            [CONFIG.ITEM_FIELDS.AMOUNT]: totalUnitCost * itemRow.quantity
+                            [CONFIG.ITEM_FIELDS.UNIT_LANDED_COST]: result.unitLandedCost,
+                            [CONFIG.ITEM_FIELDS.TOTAL_UNIT_COST]: result.totalUnitCost,
+                            [CONFIG.ITEM_FIELDS.AMOUNT]: result.amount
                         },
                         options: { enableSourcing: false, ignoreMandatoryFields: true }
                     });
                 });
-
-                log.audit('persistItemCosts', 'Persisted calculated costs for ' + itemRows.length + ' Import LC Master item row(s) on ' + lcMasterId);
             } catch (e) {
                 log.error('persistItemCosts', 'Could not persist Import LC Master item costs: ' + e.message);
             }
         }
 
-        function getLandedCostTotal(lcMasterId) {
-            let total = 0;
+        function loadCosts(lcMasterId) {
+            const costs = [];
             search.create({
                 type: 'customrecord_lc_master_landed_cost',
                 filters: [[CONFIG.LANDED_COST_FIELDS.PARENT, 'anyof', lcMasterId]],
-                columns: [CONFIG.LANDED_COST_FIELDS.AMOUNT]
+                columns: [CONFIG.LANDED_COST_FIELDS.AMOUNT, CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF]
             }).run().each(function (result) {
-                total += toNumber(result.getValue({ name: CONFIG.LANDED_COST_FIELDS.AMOUNT }));
+                costs.push({
+                    amount: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.AMOUNT }),
+                    irRef: result.getValue({ name: CONFIG.LANDED_COST_FIELDS.ITEM_RECEIPT_REF })
+                });
                 return true;
             });
-            return total;
+            return costs;
         }
 
         // ===========================
