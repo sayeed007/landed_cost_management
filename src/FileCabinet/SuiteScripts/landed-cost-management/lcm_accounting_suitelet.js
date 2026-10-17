@@ -437,12 +437,16 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
         source: 'location',
       });
       location.defaultValue = row.receivingLocation || '';
-      const lotSerial = form.addField({
-        id: `custpage_lcm_rcv_lot_${suffix}`,
-        label: `${row.itemText || row.itemId} - Lot/Serial Number`,
-        type: serverWidget.FieldType.TEXT,
-      });
-      lotSerial.defaultValue = row.receiptInventoryNumber || requirement.autoReceiptInventoryNumber || '';
+      if (requirement.isSerial) {
+        addSerialEntryFields(form, row, suffix, requirement);
+      } else {
+        const lotSerial = form.addField({
+          id: `custpage_lcm_rcv_lot_${suffix}`,
+          label: `${row.itemText || row.itemId} - Lot/Serial Number`,
+          type: serverWidget.FieldType.TEXT,
+        });
+        lotSerial.defaultValue = row.receiptInventoryNumber || requirement.autoReceiptInventoryNumber || '';
+      }
       const binValue = row.receivingBinNumber || requirement.defaultBinNumber || requirement.sourcedBinNumber || '';
       const availableBins = accounting.listReceivingBins(row.receivingLocation);
       const knownBin = availableBins.some((entry) => String(entry.id) === String(binValue));
@@ -460,6 +464,46 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
     });
   }
 
+  // Mirrors NetSuite's Inventory Detail tools for a serialized item: "Autogenerate Numbers"
+  // (prefix, starting number, minimum digits) or "Express Entry" (a pasted list or ranges).
+  // One serial number per unit is required, so the quantity is shown on every label.
+  function addSerialEntryFields(form, row, suffix, requirement) {
+    const itemLabel = row.itemText || row.itemId;
+    const quantity = requirement.requiredQuantity || row.quantity || '';
+    const mode = form.addField({
+      id: `custpage_lcm_rcv_sermode_${suffix}`,
+      label: `${itemLabel} - Serial Numbers (${quantity} required): Entry Method`,
+      type: serverWidget.FieldType.SELECT,
+    });
+    mode.addSelectOption({ value: 'autogenerate', text: 'Autogenerate Numbers' });
+    mode.addSelectOption({ value: 'express', text: 'Express Entry (list or ranges)' });
+    mode.defaultValue = 'autogenerate';
+
+    const prefix = form.addField({
+      id: `custpage_lcm_rcv_serprefix_${suffix}`,
+      label: `${itemLabel} - Autogenerate: Prefix`,
+      type: serverWidget.FieldType.TEXT,
+    });
+    const start = form.addField({
+      id: `custpage_lcm_rcv_serstart_${suffix}`,
+      label: `${itemLabel} - Autogenerate: Starting Number`,
+      type: serverWidget.FieldType.INTEGER,
+    });
+    start.defaultValue = '1';
+    const digits = form.addField({
+      id: `custpage_lcm_rcv_serdigits_${suffix}`,
+      label: `${itemLabel} - Autogenerate: Minimum Digits`,
+      type: serverWidget.FieldType.INTEGER,
+    });
+    digits.defaultValue = '1';
+    const list = form.addField({
+      id: `custpage_lcm_rcv_serlist_${suffix}`,
+      label: `${itemLabel} - Express Entry: Serial Numbers (separate with new lines, commas or spaces; ranges like SN001-SN010)`,
+      type: serverWidget.FieldType.TEXTAREA,
+    });
+    list.defaultValue = '';
+  }
+
   function readItemReceiptInputs(request) {
     const inputs = {};
     const itemIds = String(request.parameters.custpage_lcm_receipt_item_ids || '')
@@ -472,6 +516,11 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
         receivingLocation: request.parameters[`custpage_lcm_rcv_loc_${lcmItemId}`] || '',
         lotSerialNumber: request.parameters[`custpage_lcm_rcv_lot_${lcmItemId}`] || '',
         binNumber: request.parameters[`custpage_lcm_rcv_bin_${lcmItemId}`] || '',
+        serialMode: request.parameters[`custpage_lcm_rcv_sermode_${lcmItemId}`] || '',
+        serialPrefix: request.parameters[`custpage_lcm_rcv_serprefix_${lcmItemId}`] || '',
+        serialStart: request.parameters[`custpage_lcm_rcv_serstart_${lcmItemId}`] || '',
+        serialDigits: request.parameters[`custpage_lcm_rcv_serdigits_${lcmItemId}`] || '',
+        serialList: request.parameters[`custpage_lcm_rcv_serlist_${lcmItemId}`] || '',
       };
     });
     return inputs;
@@ -479,7 +528,9 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
 
   function inventoryRequirementText(requirement) {
     const needs = [];
-    if (requirement.isSerial) return 'Enter an actual serial number in the Receipt Details row.';
+    if (requirement.isSerial) {
+      return `Serialized: ${requirement.requiredQuantity} serial number(s) needed. Use Autogenerate Numbers or Express Entry in the Receipt Details row.`;
+    }
     if (requirement.autoReceiptInventoryNumber) needs.push(`Receipt Inventory Number: ${requirement.autoReceiptInventoryNumber}`);
     if (requirement.requiresBin) {
       needs.push(

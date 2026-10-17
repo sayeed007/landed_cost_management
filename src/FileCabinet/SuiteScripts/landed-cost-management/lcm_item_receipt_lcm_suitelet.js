@@ -150,10 +150,13 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
       const binControl = availableBins.length
         ? `<select name="custpage_lcm_rcv_bin_${suffix}"><option value="">-- Optional --</option>${renderOptions(availableBins, binValue, 'Default')}</select>`
         : `<input type="text" name="custpage_lcm_rcv_bin_${suffix}" value="${escapeHtml(binValue)}" placeholder="Internal ID" />`;
+      const lotSerialControl = requirement.isSerial
+        ? renderSerialControl(suffix, requirement.requiredQuantity || row.quantity)
+        : `<input type="text" name="custpage_lcm_rcv_lot_${suffix}" value="${escapeHtml(lotSerialValue)}" />`;
       const itemText = escapeHtml(row.itemText || row.itemId || 'Item');
       const receivableText = row.expectedQuantityReceipt === null || row.expectedQuantityReceipt === undefined ? '-' : row.expectedQuantityReceipt;
       const receivedText = row.quantity === null || row.quantity === undefined ? '-' : row.quantity;
-      return `<tr><td>${itemText}</td><td class="lcm-receipt-quantity">${escapeHtml(receivableText)}</td><td class="lcm-receipt-quantity">${escapeHtml(receivedText)}</td><td><select name="custpage_lcm_rcv_loc_${suffix}">${locationOptions}</select></td><td><input type="text" name="custpage_lcm_rcv_lot_${suffix}" value="${escapeHtml(lotSerialValue)}" /></td><td>${binControl}</td></tr>`;
+      return `<tr><td>${itemText}</td><td class="lcm-receipt-quantity">${escapeHtml(receivableText)}</td><td class="lcm-receipt-quantity">${escapeHtml(receivedText)}</td><td><select name="custpage_lcm_rcv_loc_${suffix}">${locationOptions}</select></td><td>${lotSerialControl}</td><td>${binControl}</td></tr>`;
     });
     const table = `<style>
       .lcm-receipt-table { width:100%; border-collapse:collapse; table-layout:fixed; margin-top:12px; }
@@ -169,10 +172,45 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
       .lcm-receipt-table th:nth-child(6) { width:13%; }
       .lcm-receipt-table select, .lcm-receipt-table input { box-sizing:border-box; width:100%; min-height:30px; padding:5px 7px; border:1px solid #aeb7bf; background:#fff; }
       .lcm-receipt-quantity { text-align:center; white-space:nowrap; }
+      .lcm-serial-box select, .lcm-serial-box input, .lcm-serial-box textarea { margin-bottom:4px; }
+      .lcm-serial-box textarea { box-sizing:border-box; width:100%; padding:5px 7px; border:1px solid #aeb7bf; }
+      .lcm-serial-note { font-weight:600; margin-bottom:4px; }
+      .lcm-serial-hint { color:#667; font-size:11px; }
       .lcm-receipt-table td:first-child { overflow-wrap:anywhere; }
-    </style><table class="lcm-receipt-table"><thead><tr><th>Item</th><th>Receivable</th><th>Received</th><th>Receiving Location</th><th>Lot/Serial Number</th><th>Bin Number (Optional)</th></tr></thead><tbody>${tableRows.join('')}</tbody></table>`;
+    </style><table class="lcm-receipt-table"><thead><tr><th>Item</th><th>Receivable</th><th>Received</th><th>Receiving Location</th><th>Lot/Serial Number</th><th>Bin Number (Optional)</th></tr></thead><tbody>${tableRows.join('')}</tbody></table>
+    <script>
+      function lcmSerialToggle(select) {
+        var box = select.parentNode;
+        var auto = box.querySelector('.lcm-serial-auto');
+        var express = box.querySelector('.lcm-serial-express');
+        if (auto) auto.style.display = select.value === 'autogenerate' ? '' : 'none';
+        if (express) express.style.display = select.value === 'express' ? '' : 'none';
+      }
+    </script>`;
     const field = form.addField({ id: 'custpage_lcm_receipt_details', label: ' ', type: serverWidget.FieldType.INLINEHTML });
     field.defaultValue = table;
+  }
+
+  // Serialized items need one serial number per unit. Two ways to provide them, as in
+  // NetSuite's Inventory Detail: Autogenerate Numbers, or Express Entry (list or ranges).
+  function renderSerialControl(suffix, quantity) {
+    return `<div class="lcm-serial-box">
+      <div class="lcm-serial-note">${escapeHtml(quantity)} serial number(s) required</div>
+      <select name="custpage_lcm_rcv_sermode_${suffix}" onchange="lcmSerialToggle(this)">
+        <option value="autogenerate" selected>Autogenerate Numbers</option>
+        <option value="express">Express Entry (list or ranges)</option>
+      </select>
+      <div class="lcm-serial-auto">
+        <input type="text" name="custpage_lcm_rcv_serprefix_${suffix}" value="" placeholder="Prefix" />
+        <input type="number" min="0" name="custpage_lcm_rcv_serstart_${suffix}" value="1" title="Starting Number" />
+        <input type="number" min="1" max="20" name="custpage_lcm_rcv_serdigits_${suffix}" value="1" title="Minimum Digits" />
+        <div class="lcm-serial-hint">Prefix, Starting Number, Minimum Digits</div>
+      </div>
+      <div class="lcm-serial-express" style="display:none">
+        <textarea name="custpage_lcm_rcv_serlist_${suffix}" rows="4" placeholder="SN001-SN010 or one serial per line"></textarea>
+        <div class="lcm-serial-hint">New lines, commas or spaces; ranges like SN001-SN010</div>
+      </div>
+    </div>`;
   }
 
   function renderOptions(entries, selectedValue, fallbackLabel) {
@@ -206,6 +244,11 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
         receivingLocation: request.parameters[`custpage_lcm_rcv_loc_${lcmItemId}`] || '',
         lotSerialNumber: request.parameters[`custpage_lcm_rcv_lot_${lcmItemId}`] || '',
         binNumber: request.parameters[`custpage_lcm_rcv_bin_${lcmItemId}`] || '',
+        serialMode: request.parameters[`custpage_lcm_rcv_sermode_${lcmItemId}`] || '',
+        serialPrefix: request.parameters[`custpage_lcm_rcv_serprefix_${lcmItemId}`] || '',
+        serialStart: request.parameters[`custpage_lcm_rcv_serstart_${lcmItemId}`] || '',
+        serialDigits: request.parameters[`custpage_lcm_rcv_serdigits_${lcmItemId}`] || '',
+        serialList: request.parameters[`custpage_lcm_rcv_serlist_${lcmItemId}`] || '',
       };
     });
     return inputs;

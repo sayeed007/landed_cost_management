@@ -392,6 +392,19 @@ define(
             getInventoryDetailAutomationErrors(requirement, { allowManualInput: true }).forEach((error) =>
               preview.errors.push(error)
             );
+            // Serial entries are only checked once the user has submitted Receipt Details.
+            if (requirement.isSerial && Object.keys(normalizedReceiptInputs).length) {
+              const serialRow = group.rows.find((row) => String(row.id) === String(requirement.lcmItemId));
+              try {
+                buildSerialNumbers(
+                  serialRow && serialRow.serialEntry,
+                  requirement.requiredQuantity,
+                  serialRow && serialRow.receiptInventoryNumber
+                );
+              } catch (serialError) {
+                preview.errors.push(`LCM Item ${requirement.lcmItemId} (${requirement.itemText}): ${serialError.message}`);
+              }
+            }
           });
           group.inventoryDetailRequirements = requirements;
           preview.inventoryDetailRequirements.push(...requirements);
@@ -412,7 +425,12 @@ define(
       normalized[String(key)] = {
         receivingLocation: normalizeValue(input.receivingLocation).trim(),
         lotSerialNumber: normalizeValue(input.lotSerialNumber).trim(),
-        binNumber: normalizeValue(input.binNumber).trim(),
+        binNumber: cleanSourcedAssignmentValue(input.binNumber),
+        serialMode: normalizeValue(input.serialMode).trim(),
+        serialPrefix: normalizeValue(input.serialPrefix),
+        serialStart: normalizeValue(input.serialStart).trim(),
+        serialDigits: normalizeValue(input.serialDigits).trim(),
+        serialList: normalizeValue(input.serialList),
       };
     });
     return normalized;
@@ -423,7 +441,96 @@ define(
       receivingLocation: normalizeValue(input.receivingLocation).trim() || row.receivingLocation,
       receiptInventoryNumber: normalizeValue(input.lotSerialNumber).trim(),
       receivingBinNumber: normalizeValue(input.binNumber).trim(),
+      serialEntry: {
+        mode: normalizeValue(input.serialMode).trim(),
+        prefix: normalizeValue(input.serialPrefix),
+        start: normalizeValue(input.serialStart).trim(),
+        digits: normalizeValue(input.serialDigits).trim(),
+        list: normalizeValue(input.serialList),
+      },
     });
+  }
+
+  // ---- Serialized items --------------------------------------------------------------------
+  // NetSuite needs one Inventory Detail assignment per serial number (quantity 1 each). The two
+  // ways of entering them mirror NetSuite's own Inventory Detail tools:
+  //   autogenerate  Prefix + Starting Number + Minimum Digits, like "Autogenerate Numbers".
+  //   express       A pasted list, like "Express Entry"; newline, comma, semicolon or space
+  //                 separated, with ranges written as SN001-SN010.
+  const MAX_SERIAL_RANGE = 10000;
+
+  function expandSerialRangeToken(token) {
+    const match = /^(.*?)(\d+)\s*-\s*\1(\d+)$/.exec(token);
+    if (!match) return [token];
+    const prefix = match[1];
+    const startText = match[2];
+    const endText = match[3];
+    const start = Number(startText);
+    const end = Number(endText);
+    if (end < start) throw new Error(`Serial range "${token}" ends before it starts.`);
+    if (end - start + 1 > MAX_SERIAL_RANGE) {
+      throw new Error(`Serial range "${token}" is larger than ${MAX_SERIAL_RANGE} numbers.`);
+    }
+    const width = startText.length;
+    const serials = [];
+    for (let value = start; value <= end; value += 1) {
+      serials.push(`${prefix}${String(value).padStart(width, '0')}`);
+    }
+    return serials;
+  }
+
+  function buildSerialNumbers(entry, quantity, singleValue) {
+    const requiredQuantity = toNumber(quantity);
+    if (requiredQuantity === null || requiredQuantity <= 0 || Math.floor(requiredQuantity) !== requiredQuantity) {
+      throw new Error(`Quantity ${normalizeValue(quantity) || '(blank)'} must be a whole number to receive serialized items.`);
+    }
+
+    const input = entry || {};
+    const mode = normalizeChoice(input.mode);
+    let serials = [];
+    if (mode === 'express' || mode === 'expressentry') {
+      serials = normalizeValue(input.list)
+        .split(/[\s,;]+/)
+        .map((token) => token.trim())
+        .filter(Boolean)
+        .reduce((all, token) => all.concat(expandSerialRangeToken(token)), []);
+      if (!serials.length) throw new Error('Express Entry needs at least one serial number.');
+    } else if (mode === 'autogenerate' || mode === 'autogeneratenumbers') {
+      const start = input.start === '' || input.start === undefined ? 1 : toNumber(input.start);
+      const digits = input.digits === '' || input.digits === undefined ? 1 : toNumber(input.digits);
+      if (start === null || start < 0 || Math.floor(start) !== start) {
+        throw new Error('Autogenerate Starting Number must be a whole number of 0 or more.');
+      }
+      if (digits === null || digits < 1 || digits > 20 || Math.floor(digits) !== digits) {
+        throw new Error('Autogenerate Minimum Digits must be a whole number from 1 to 20.');
+      }
+      if (requiredQuantity > MAX_SERIAL_RANGE) {
+        throw new Error(`Autogenerate can create at most ${MAX_SERIAL_RANGE} serial numbers at a time.`);
+      }
+      const prefix = normalizeValue(input.prefix).trim();
+      for (let index = 0; index < requiredQuantity; index += 1) {
+        serials.push(`${prefix}${String(start + index).padStart(digits, '0')}`);
+      }
+    } else if (normalizeValue(singleValue).trim() && requiredQuantity === 1) {
+      serials = [normalizeValue(singleValue).trim()];
+    } else {
+      throw new Error(
+        'This item is serialized. Choose Autogenerate Numbers or Express Entry in the Receipt Details row to provide one serial number per unit.'
+      );
+    }
+
+    if (serials.length !== requiredQuantity) {
+      throw new Error(
+        `This item needs ${requiredQuantity} serial number(s), but ${serials.length} ${serials.length === 1 ? 'was' : 'were'} provided.`
+      );
+    }
+    const seen = {};
+    serials.forEach((serial) => {
+      const key = serial.toLowerCase();
+      if (seen[key]) throw new Error(`Serial number "${serial}" appears more than once.`);
+      seen[key] = true;
+    });
+    return serials;
   }
 
   function createItemReceipts(parentId, receiptInputs) {
@@ -2198,7 +2305,15 @@ define(
 
   function addVendorBillItemLine(bill, row) {
     bill.selectNewLine({ sublistId: 'item' });
-    setCurrentSublistFieldByValueOrText(bill, 'item', 'item', [row.billItem], [row.billItemText]);
+    const itemSelected = setCurrentSublistFieldByValueOrText(bill, 'item', 'item', [row.billItem], [row.billItemText]);
+    const selectedItem = normalizeValue(getCurrentSublistValueSafe(bill, 'item', 'item')).trim();
+    if (!itemSelected || !selectedItem) {
+      cancelCurrentLine(bill);
+      throw new Error(
+        `Landed Cost row ${row.id} could not select LC Cost Item "${row.billItemText || row.billItem || '(blank)'}". ` +
+          'Verify the active LC Cost Category to LC Cost Item mapping before creating the Vendor Bill.'
+      );
+    }
     setCurrentIfPresent(bill, 'item', 'quantity', 1);
     setCurrentIfPresent(bill, 'item', 'rate', row.amount);
     setCurrentIfPresent(bill, 'item', 'amount', row.amount);
@@ -2718,9 +2833,11 @@ define(
             costCategoryText: row.costCategoryText,
             baseAmount: 0,
             exchangeRates: {},
+            billIds: {},
           };
         }
         const category = baseByPoAndCategory[poId][categoryKey];
+        if (row.createdTransactionId) category.billIds[String(row.createdTransactionId)] = true;
         category.baseAmount += baseCostAmount * (entry.weight / totalWeight);
         category.exchangeRates[String(entry.item.exchangeRate || 1)] = true;
       });
@@ -2743,11 +2860,14 @@ define(
         }
         const poExchangeRate = toNumber(exchangeRates[0]) || 1;
         const receiptAmount = roundCurrency(category.baseAmount / poExchangeRate);
+        const billIds = Object.keys(category.billIds);
         landedCosts.push({
           costCategory: category.costCategory,
           costCategoryText: category.costCategoryText,
           baseAmount: roundCurrency(category.baseAmount),
           amount: receiptAmount,
+          // Set only when the whole category comes from one Vendor Bill; see applyItemReceiptLandedCosts.
+          sourceBillId: billIds.length === 1 ? billIds[0] : '',
         });
         baseAmount += category.baseAmount;
       });
@@ -2755,6 +2875,16 @@ define(
         landedCosts,
         baseAmount: roundCurrency(baseAmount),
       };
+    });
+
+    // A Vendor Bill can be an "Other Transaction" landed-cost source on one Item Receipt only,
+    // so a category is linked to its bill only when this LCM produces a single receipt.
+    // Decided here so the preview and the save-time validation always agree.
+    const receiptCount = Object.keys(result.byPurchaseOrder).length;
+    Object.keys(result.byPurchaseOrder).forEach((poId) => {
+      result.byPurchaseOrder[poId].landedCosts.forEach((entry) => {
+        entry.linkBillId = receiptCount === 1 ? entry.sourceBillId : '';
+      });
     });
 
     return result;
@@ -2891,10 +3021,12 @@ define(
       });
       // NetSuite can source a location's receiving Bin and Inventory Status on the transformed
       // receipt. Preserve those values when replacing the assignment with LCM's automatic lot.
-      details.sourcedBinNumber = normalizeValue(getSublistValue(detail, 'inventoryassignment', 'binnumber', 0)).trim();
-      details.sourcedInventoryStatus = normalizeValue(
+      details.sourcedBinNumber = cleanSourcedAssignmentValue(
+        getSublistValue(detail, 'inventoryassignment', 'binnumber', 0)
+      );
+      details.sourcedInventoryStatus = cleanSourcedAssignmentValue(
         getSublistValue(detail, 'inventoryassignment', 'inventorystatus', 0)
-      ).trim();
+      );
     } catch (error) {
       // The transformed line remains authoritative for Inventory Detail itself.
       // Item flags still cover lot, serial, and bin requirements when metadata is unavailable.
@@ -2908,6 +3040,15 @@ define(
       }
     }
     return details;
+  }
+
+  // An empty Inventory Detail line answers a select field with the boolean false. Stringified it
+  // becomes the text "false", which then travels as a Bin or Status and NetSuite rejects with
+  // "Invalid Field Value false for the following field: binnumber".
+  function cleanSourcedAssignmentValue(value) {
+    if (value === false || value === null || value === undefined) return '';
+    const text = normalizeValue(value).trim();
+    return text.toLowerCase() === 'false' ? '' : text;
   }
 
   function getItemInventoryDetailFlags(itemId) {
@@ -2969,11 +3110,15 @@ define(
       const requirement = requirementsByLcmItem[String(entry.row.id)];
       if (!requirement) return;
 
-      const assignment = buildAutomaticInventoryAssignment(requirement, shipmentNumber, {
-        receiptInventoryNumber: entry.row.receiptInventoryNumber,
-        binNumber: entry.row.receivingBinNumber,
-      });
-      validateInventoryAssignments(requirement, [assignment], purchaseOrderText);
+      const assignments = requirement.isSerial
+        ? buildSerialInventoryAssignments(requirement, entry.row)
+        : [
+            buildAutomaticInventoryAssignment(requirement, shipmentNumber, {
+              receiptInventoryNumber: entry.row.receiptInventoryNumber,
+              binNumber: entry.row.receivingBinNumber,
+            }),
+          ];
+      validateInventoryAssignments(requirement, assignments, purchaseOrderText);
       const detail = getSublistSubrecord(receipt, 'item', 'inventorydetail', entry.receiptLine);
       if (!detail) {
         throw new Error(
@@ -2982,34 +3127,68 @@ define(
       }
 
       clearInventoryAssignments(detail);
-      detail.insertLine({ sublistId: 'inventoryassignment', line: 0 });
-      setInventoryAssignmentValue(detail, 'binnumber', assignment.binNumber, requirement, 0, requirement.requiresBin);
-      setInventoryAssignmentValue(
-        detail,
-        'inventorystatus',
-        assignment.inventoryStatus,
-        requirement,
-        0,
-        requirement.requiresInventoryStatus
-      );
-      setInventoryAssignmentValue(
-        detail,
-        'receiptinventorynumber',
-        assignment.receiptInventoryNumber,
-        requirement,
-        0,
-        requirement.requiresReceiptInventoryNumber
-      );
-      setInventoryAssignmentValue(
-        detail,
-        'expirationdate',
-        assignment.expirationDate,
-        requirement,
-        0,
-        requirement.requiresExpirationDate
-      );
-      setInventoryAssignmentValue(detail, 'quantity', assignment.quantity, requirement, 0, true);
+      assignments.forEach((assignment, line) => {
+        detail.insertLine({ sublistId: 'inventoryassignment', line });
+        setInventoryAssignmentValue(detail, 'binnumber', assignment.binNumber, requirement, line, requirement.requiresBin);
+        setInventoryAssignmentValue(
+          detail,
+          'inventorystatus',
+          assignment.inventoryStatus,
+          requirement,
+          line,
+          requirement.requiresInventoryStatus
+        );
+        setInventoryAssignmentValue(
+          detail,
+          'receiptinventorynumber',
+          assignment.receiptInventoryNumber,
+          requirement,
+          line,
+          requirement.requiresReceiptInventoryNumber
+        );
+        setInventoryAssignmentValue(
+          detail,
+          'expirationdate',
+          assignment.expirationDate,
+          requirement,
+          line,
+          requirement.requiresExpirationDate
+        );
+        setInventoryAssignmentValue(detail, 'quantity', assignment.quantity, requirement, line, true);
+      });
     });
+  }
+
+  // One assignment per serial number, each with quantity 1, sharing the receiving bin and
+  // Inventory Status that NetSuite sourced (or the configured defaults).
+  function buildSerialInventoryAssignments(requirement, row) {
+    const errors = getInventoryDetailAutomationErrors(requirement, {
+      receiptInventoryNumber: 'serial-provided',
+      binNumber: row.receivingBinNumber,
+    });
+    if (errors.length) throw new Error(errors.join('\n'));
+
+    let serials;
+    try {
+      serials = buildSerialNumbers(row.serialEntry, requirement.requiredQuantity, row.receiptInventoryNumber);
+    } catch (serialError) {
+      throw new Error(`LCM Item ${requirement.lcmItemId} (${requirement.itemText}): ${serialError.message}`);
+    }
+    const binNumber =
+      normalizeValue(row.receivingBinNumber).trim() ||
+      getAutomaticInventoryDetailValue('sourcedBinNumber', 'receivingBinByLocation', requirement);
+    const inventoryStatus = getAutomaticInventoryDetailValue(
+      'sourcedInventoryStatus',
+      'receivingInventoryStatusByLocation',
+      requirement
+    );
+    return serials.map((serial) => ({
+      receiptInventoryNumber: serial,
+      binNumber,
+      inventoryStatus,
+      expirationDate: '',
+      quantity: 1,
+    }));
   }
 
   function buildAutomaticInventoryAssignment(requirement, shipmentNumber, overrides) {
@@ -3024,7 +3203,7 @@ define(
         ? normalizeValue(input.receiptInventoryNumber).trim() || buildAutomaticReceiptInventoryNumber(shipmentNumber, requirement)
         : '',
       binNumber:
-        normalizeValue(input.binNumber).trim() ||
+        cleanSourcedAssignmentValue(input.binNumber) ||
         getAutomaticInventoryDetailValue('sourcedBinNumber', 'receivingBinByLocation', requirement),
       inventoryStatus: getAutomaticInventoryDetailValue(
         'sourcedInventoryStatus',
@@ -3094,11 +3273,12 @@ define(
       const itemLookup = search.lookupFields({ type: 'item', id: itemId, columns: ['preferredbin'] });
       const preferredBin = itemLookup.preferredbin;
       if (Array.isArray(preferredBin) && preferredBin.length) {
-        binId = normalizeValue(preferredBin[0].value || '').trim();
+        binId = cleanSourcedAssignmentValue(preferredBin[0].value);
       } else if (preferredBin && typeof preferredBin === 'object') {
-        binId = normalizeValue(preferredBin.value || '').trim();
+        binId = cleanSourcedAssignmentValue(preferredBin.value);
       } else {
-        binId = normalizeValue(preferredBin).trim();
+        // No preferred bin comes back as the boolean false, not an empty value.
+        binId = cleanSourcedAssignmentValue(preferredBin);
       }
     } catch (error) {
       log.audit({
@@ -3687,10 +3867,24 @@ define(
           return;
         }
         const source = normalizeChoice(getRecordText(receipt, sourceFields[0]) || getRecordValue(receipt, sourceFields[0]));
-        if (source !== 'manual') errors.push(`Landed Cost source for ${entry.costCategoryText || entry.costCategory} must be Manual.`);
+        const label = entry.costCategoryText || entry.costCategory;
+        if (entry.linkBillId) {
+          // Linked to the Vendor Bill: NetSuite derives the amount from the bill, so only the
+          // source and the bill are checked here.
+          const tranFields = getTransactionLandedCostFieldIds(receipt, 'sourcetran', {
+            costCategory: entry.costCategory,
+            costCategoryText: entry.costCategoryText,
+          });
+          const linkedBill = tranFields.length ? normalizeValue(getRecordValue(receipt, tranFields[0])).trim() : '';
+          if (!isOtherTransactionSource(source) || linkedBill !== String(entry.linkBillId)) {
+            errors.push(`Landed Cost source for ${label} must be Other Transaction linked to Vendor Bill ${entry.linkBillId}.`);
+          }
+          return;
+        }
+        if (source !== 'manual') errors.push(`Landed Cost source for ${label} must be Manual.`);
         const amount = toNumber(getRecordValue(receipt, amountFields[0]));
         if (amount === null || Math.abs(amount - roundCurrency(entry.amount)) > 0.005) {
-          errors.push(`Landed Cost amount for ${entry.costCategoryText || entry.costCategory} must be ${roundCurrency(entry.amount)}.`);
+          errors.push(`Landed Cost amount for ${label} must be ${roundCurrency(entry.amount)}.`);
         }
       });
 
@@ -3752,6 +3946,18 @@ define(
     }
 
     landedCosts.forEach((entry) => {
+      if (entry.linkBillId) {
+        // Linked to the Vendor Bill LCM created, so the bill shows in the receipt's Landed Cost
+        // tab. No silent Manual fallback: that would hide exactly the missing link.
+        if (!setItemReceiptLandedCostSourceBill(receipt, entry, entry.linkBillId)) {
+          throw new Error(
+            `Item Receipt for PO ${group.purchaseOrderText} could not link Vendor Bill ${entry.linkBillId} as the landed cost source for category ${
+              entry.costCategoryText || entry.costCategory
+            }. Check that the bill is in the same subsidiary as the Purchase Order and that its line carries this Landed Cost Category.`
+          );
+        }
+        return;
+      }
       if (!setItemReceiptLandedCostSourceManual(receipt, entry) || !setItemReceiptLandedCostAmount(receipt, entry, entry.amount)) {
         throw new Error(
           `Item Receipt for PO ${group.purchaseOrderText} could not apply Manual landed cost for category ${
@@ -3809,6 +4015,43 @@ define(
     return false;
   }
 
+  function isOtherTransactionSource(value) {
+    const normalized = normalizeChoice(value);
+    // normalizeChoice drops spaces and punctuation, so the text form is 'othertransaction'.
+    return normalized === 'othertransaction' || normalized === 'othtran';
+  }
+
+  function setItemReceiptLandedCostSourceBill(receipt, costCategory, billId) {
+    const sourceFields = getTransactionLandedCostFieldIds(receipt, 'source', costCategory);
+    const tranFields = getTransactionLandedCostFieldIds(receipt, 'sourcetran', costCategory);
+    const bill = normalizeValue(billId).trim();
+    for (let fieldIndex = 0; fieldIndex < sourceFields.length; fieldIndex += 1) {
+      const sourceField = sourceFields[fieldIndex];
+      try {
+        receipt.setText({ fieldId: sourceField, text: 'Other Transaction' });
+      } catch (textError) {
+        try {
+          receipt.setValue({ fieldId: sourceField, value: 'OTHTRAN' });
+        } catch (valueError) {
+          continue;
+        }
+      }
+      if (!isOtherTransactionSource(getRecordText(receipt, sourceField) || getRecordValue(receipt, sourceField))) continue;
+
+      for (let tranIndex = 0; tranIndex < tranFields.length; tranIndex += 1) {
+        const tranField = tranFields[tranIndex];
+        try {
+          receipt.setValue({ fieldId: tranField, value: bill });
+        } catch (valueError) {
+          continue;
+        }
+        // Read back: a setter that did not throw has still been known to drop the value.
+        if (normalizeValue(getRecordValue(receipt, tranField)).trim() === bill) return true;
+      }
+    }
+    return false;
+  }
+
   function setItemReceiptLandedCostAmount(receipt, costCategory, amount) {
     const expectedAmount = roundCurrency(amount);
     const fieldIds = getTransactionLandedCostFieldIds(receipt, 'amount', costCategory);
@@ -3828,7 +4071,7 @@ define(
   function getTransactionLandedCostFieldIds(rec, kind, costCategory) {
     const resolvedSuffix = findLandedCostFieldSuffixByLabel(rec, costCategory.costCategoryText);
     const suffix = resolvedSuffix || String(costCategory.costCategory || '');
-    const prefix = kind === 'source' ? 'landedcostsource' : 'landedcostamount';
+    const prefix = { source: 'landedcostsource', sourcetran: 'landedcostsourcetran' }[kind] || 'landedcostamount';
     const fieldIds = suffix ? [`${prefix}${suffix}`, `${prefix}_${suffix}`] : [];
     return fieldIds.filter((fieldId, index) => fieldId && fieldIds.indexOf(fieldId) === index);
   }
