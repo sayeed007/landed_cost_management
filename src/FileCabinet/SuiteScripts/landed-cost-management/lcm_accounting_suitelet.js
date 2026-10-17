@@ -167,13 +167,29 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
     context.response.writePage(form);
   }
 
+  // NetSuite's own wording is easy to misread as a fault. Known messages get a plain
+  // instruction of what to do; the original text always stays visible below it.
+  function getErrorGuidance(message) {
+    if (/please choose an item to add/i.test(message)) {
+      return (
+        'Select at least one Landed Cost line before creating the Vendor Bill, and make sure every line you ' +
+        'are billing has its LC Cost Category chosen (the category supplies the LC Cost Item). ' +
+        'A bill line cannot be created without an item.'
+      );
+    }
+    return '';
+  }
+
   function renderError(context, error) {
+    const message = getErrorMessage(error);
+    const guidance = getErrorGuidance(message);
     context.response.write(`
       <html>
         <head><title>LCM Accounting Error</title></head>
         <body style="font-family:Arial,sans-serif;margin:24px;">
           <h2 style="color:#8b0000;">LCM Accounting Error</h2>
-          <pre style="white-space:pre-wrap;border:1px solid #ddd;background:#fafafa;padding:12px;">${escapeHtml(getErrorMessage(error))}</pre>
+          ${guidance ? `<p style="font-size:14px;font-weight:600;">${escapeHtml(guidance)}</p>` : ''}
+          <pre style="white-space:pre-wrap;border:1px solid #ddd;background:#fafafa;padding:12px;">${escapeHtml(message)}</pre>
           <p style="color:#666;">Close this window, correct the missing receipt or Landed Cost data, then run the create action again.</p>
         </body>
       </html>
