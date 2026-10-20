@@ -88,7 +88,16 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
 
             // Default Values
             DEFAULTS: {
-                SOURCE: 'MANUAL'
+                SOURCE: 'MANUAL',
+                // Item Receipt Cost Allocation Method. NetSuite defaults to Weight, which blocks the save
+                // when the items have no weight, so prefilled receipts allocate by Value.
+                LANDED_COST_METHOD: 'VALUE'
+            },
+
+            // LC Master Landed Cost "Source" list values
+            SOURCE_LIST: {
+                MANUAL: '1',
+                TRANSACTION: '2'
             },
 
             // Logging
@@ -347,6 +356,35 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
          * ENHANCED: Filters out costs already linked to other Item Receipts
          * @private
          */
+        /**
+         * Adds one LC Master cost row into the per-category totals.
+         * NetSuite lets only ONE transaction be linked as a category's source, so a category is linked
+         * to its Vendor Bill only while every row of it comes from that same bill. As soon as the rows
+         * mix bills, or mix a bill with a manual amount, the category becomes Manual with the
+         * collective amount, so every bill still counts on the receipt.
+         * @private
+         */
+        function _addCostToCategory(byCategory, cost) {
+            const key = String(cost.costCategory);
+            const isLinked = String(cost.source) === CONFIG.SOURCE_LIST.TRANSACTION && !!cost.sourceTransaction;
+            const entry = {
+                costCategory: cost.costCategory,
+                amount: cost.amount,
+                source: isLinked ? CONFIG.SOURCE_LIST.TRANSACTION : CONFIG.SOURCE_LIST.MANUAL,
+                sourceTransaction: isLinked ? String(cost.sourceTransaction) : null
+            };
+            const existing = byCategory[key];
+            if (!existing) {
+                byCategory[key] = entry;
+                return;
+            }
+            existing.amount += entry.amount;
+            if (existing.source !== entry.source || existing.sourceTransaction !== entry.sourceTransaction) {
+                existing.source = CONFIG.SOURCE_LIST.MANUAL;
+                existing.sourceTransaction = null;
+            }
+        }
+
         function _loadLandedCosts(lcMasterId) {
             const methodName = '_loadLandedCosts';
             _logDebug(methodName, 'Loading landed costs for LC Master', lcMasterId);
@@ -400,26 +438,12 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
 
                     // Only add if we have valid cost category and amount
                     if (costCategory && amount) {
-                        const categoryKey = String(costCategory);
-                        const parsedAmount = parseFloat(amount);
-                        const sourceValue = source || CONFIG.DEFAULTS.SOURCE;
-                        const sourceTransactionValue = sourceTransaction || null;
-                        const existingCost = landedCostsByCategory[categoryKey];
-
-                        if (existingCost) {
-                            existingCost.amount += parsedAmount;
-                            if (existingCost.source !== sourceValue || existingCost.sourceTransaction !== sourceTransactionValue) {
-                                existingCost.source = CONFIG.DEFAULTS.SOURCE;
-                                existingCost.sourceTransaction = null;
-                            }
-                        } else {
-                            landedCostsByCategory[categoryKey] = {
-                                costCategory: costCategory,
-                                amount: parsedAmount,
-                                source: sourceValue,
-                                sourceTransaction: sourceTransactionValue
-                            };
-                        }
+                        _addCostToCategory(landedCostsByCategory, {
+                            costCategory: costCategory,
+                            amount: parseFloat(amount),
+                            source: source,
+                            sourceTransaction: sourceTransaction
+                        });
                     }
                 }
 
@@ -454,6 +478,11 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
                         'Only the first ' + MAX_LANDED_COSTS + ' will be applied.');
                 }
 
+                currentRecord.setValue({
+                    fieldId: CONFIG.ITEM_RECEIPT_FIELDS.LANDED_COST_METHOD,
+                    value: CONFIG.DEFAULTS.LANDED_COST_METHOD
+                });
+
                 // Apply each landed cost using dynamically numbered body fields
                 // IMPORTANT: Use the cost category ID as the field number suffix
                 // e.g., if costCategory = "11", use landedcostcategory11, landedcostamount11, etc.
@@ -483,7 +512,7 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
                         try {
                             currentRecord.setValue({
                                 fieldId: sourceField,
-                                value: cost.source === "1" ? 'MANUAL' : 'OTHTRAN'
+                                value: cost.source === CONFIG.SOURCE_LIST.TRANSACTION ? 'OTHTRAN' : 'MANUAL'
                             });
                             _logDebug(methodName, 'Set ' + sourceField, cost.source);
                         } catch (e) {
@@ -491,7 +520,7 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
                         }
 
                         // Set source transaction (e.g., landedcostsourcetran11) - only if source is TRANSACTION
-                        if (cost.source && cost.source === "2" && cost.sourceTransaction) {
+                        if (cost.source === CONFIG.SOURCE_LIST.TRANSACTION && cost.sourceTransaction) {
                             const sourceTranField = 'landedcostsourcetran' + categoryId;
                             try {
                                 currentRecord.setValue({
