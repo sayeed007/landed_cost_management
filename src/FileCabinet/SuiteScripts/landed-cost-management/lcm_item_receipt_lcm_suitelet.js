@@ -14,8 +14,44 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
           context.request.parameters.custpage_purchase_order_id ||
           ''
       ).trim();
+      const action = String(context.request.parameters.custpage_action || context.request.parameters.action || '').trim();
+      const pickerMode = String(
+        context.request.parameters.pickerMode || context.request.parameters.custpage_picker_mode || ''
+      ).trim();
+      const returnUrl = String(
+        context.request.parameters.returnUrl || context.request.parameters.custpage_return_url || ''
+      ).trim();
+
+      if (action === 'prefillLandedCosts') {
+        try {
+          const result = accounting.getItemReceiptLcmPrefill(
+            context.request.parameters.lcmId || context.request.parameters.custpage_lcm_id || '',
+            {
+              purchaseOrderId,
+              purchaseOrderText: context.request.parameters.purchaseOrderText || '',
+              vendorId: context.request.parameters.vendorId || '',
+              subsidiaryId: context.request.parameters.subsidiaryId || '',
+            }
+          );
+          renderJson(context, result);
+        } catch (error) {
+          renderJson(context, { ok: false, errors: [error.message || String(error)], costs: [] });
+        }
+        return;
+      }
 
       if (context.request.method === 'POST') {
+        if (context.request.parameters.custpage_action === 'selectLcmForReceipt') {
+          if (!purchaseOrderId) throw new Error('Purchase Order is required.');
+          const selectedLcmId = String(context.request.parameters.custpage_lcm_id || '').trim();
+          if (!selectedLcmId) throw new Error('Select an eligible Landed Cost Management record.');
+          const result = accounting.listEligibleLcmsForPurchaseOrder(purchaseOrderId);
+          if (!(result.rows || []).some((row) => String(row.id) === selectedLcmId)) {
+            throw new Error('The selected LCM is no longer eligible for this Purchase Order. Refresh and select again.');
+          }
+          writeReturnRedirect(context, appendQueryParam(validateReturnUrl(returnUrl), 'custparam_lcm_id', selectedLcmId));
+          return;
+        }
         if (context.request.parameters.custpage_action === 'reviewItemReceipt') {
           const parentId = String(context.request.parameters.custpage_lcm_id || '').trim();
           if (!parentId) throw new Error('Select a Landed Cost Management record.');
@@ -47,7 +83,11 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
 
       if (purchaseOrderId) {
         const result = accounting.listEligibleLcmsForPurchaseOrder(purchaseOrderId);
-        renderCreatePicker(context, result);
+        if (pickerMode === 'receiptField') {
+          renderReceiptFieldPicker(context, result, returnUrl);
+        } else {
+          renderCreatePicker(context, result);
+        }
       } else {
         if (!itemReceiptId) throw new Error('Item Receipt or Purchase Order is required.');
         const result = accounting.listEligibleLcmsForItemReceipt(itemReceiptId);
@@ -128,6 +168,50 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
     } else if (result.rows.length) {
       form.addSubmitButton({ label: 'Continue' });
     }
+    context.response.writePage(form);
+  }
+
+  function renderReceiptFieldPicker(context, result, returnUrl) {
+    const form = serverWidget.createForm({ title: 'Select Eligible LCM' });
+    form.clientScriptModulePath = './lcm_item_receipt_lcm_client.js';
+    addHidden(form, 'custpage_picker_mode', 'receiptField');
+    addHidden(form, 'custpage_purchase_order_key', result.purchaseOrderId);
+    addHidden(form, 'custpage_return_url', validateReturnUrl(returnUrl));
+    addHidden(form, 'custpage_action', 'selectLcmForReceipt');
+
+    const purchaseOrder = form.addField({
+      id: 'custpage_purchase_order_id',
+      label: 'Purchase Order',
+      type: serverWidget.FieldType.TEXT,
+    });
+    purchaseOrder.defaultValue = result.purchaseOrderText || result.purchaseOrderId;
+    purchaseOrder.updateDisplayType({ displayType: serverWidget.FieldDisplayType.INLINE });
+
+    const select = form.addField({
+      id: 'custpage_lcm_id',
+      label: 'Landed Cost Management',
+      type: serverWidget.FieldType.SELECT,
+    });
+    select.isMandatory = true;
+    select.addSelectOption({ value: '', text: '-- Select --' });
+    (result.rows || []).forEach((row) => {
+      select.addSelectOption({
+        value: String(row.id),
+        text: `${row.name} | ${row.shipmentStatusText} | ${row.vendorText || 'Vendor unavailable'}`,
+      });
+    });
+
+    const info = form.addField({
+      id: 'custpage_lcm_ir_info',
+      label: ' ',
+      type: serverWidget.FieldType.INLINEHTML,
+    });
+    info.defaultValue = `<p>Only eligible Import LCM records for <b>${escapeHtml(result.purchaseOrderText || result.purchaseOrderId)}</b> are shown. Selecting one returns to the Item Receipt and prefills its landed cost.</p>${
+      result.rows.length
+        ? '<p>The selection is submitted automatically; the Item Receipt remains in create mode for review before Save.</p>'
+        : '<p style="color:#b00020">No eligible Landed Cost Management record is available for this Purchase Order.</p>'
+    }`;
+    if (result.rows.length) form.addSubmitButton({ label: 'Select LCM' });
     context.response.writePage(form);
   }
 
@@ -302,6 +386,30 @@ define(['N/redirect', 'N/ui/serverWidget', './lcm_accounting_lib'], (redirect, s
     });
     field.defaultValue = `<div style="color:#b00020;white-space:pre-wrap">${escapeHtml(message)}</div>`;
     context.response.writePage(form);
+  }
+
+  function renderJson(context, payload) {
+    context.response.setHeader({ name: 'Content-Type', value: 'application/json; charset=utf-8' });
+    context.response.write({ output: JSON.stringify(payload || { ok: false, errors: ['Empty response.'] }) });
+  }
+
+  function validateReturnUrl(value) {
+    const url = String(value || '').trim();
+    if (!url || url.indexOf('/app/accounting/transactions/itemrcpt.nl') < 0) {
+      throw new Error('Return to the Item Receipt form is required.');
+    }
+    return url;
+  }
+
+  function appendQueryParam(baseUrl, key, value) {
+    return `${baseUrl}${baseUrl.indexOf('?') >= 0 ? '&' : '?'}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+  }
+
+  function writeReturnRedirect(context, targetUrl) {
+    const safeUrl = JSON.stringify(targetUrl).replace(/</g, '\\u003c');
+    context.response.write({
+      output: `<html><head><meta http-equiv="refresh" content="0;url=${escapeHtml(targetUrl)}"></head><body><script>window.location.replace(${safeUrl});</script><a href="${escapeHtml(targetUrl)}">Return to Item Receipt</a></body></html>`,
+    });
   }
 
   function escapeHtml(value) {

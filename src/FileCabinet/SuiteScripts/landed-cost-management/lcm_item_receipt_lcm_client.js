@@ -15,7 +15,9 @@ define([], () => {
     try {
       context.currentRecord.setValue({
         fieldId: 'custpage_action',
-        value: 'reviewItemReceipt',
+        value: context.currentRecord.getValue({ fieldId: 'custpage_picker_mode' }) === 'receiptField'
+          ? 'selectLcmForReceipt'
+          : 'reviewItemReceipt',
         ignoreFieldChange: true,
       });
     } catch (error) {

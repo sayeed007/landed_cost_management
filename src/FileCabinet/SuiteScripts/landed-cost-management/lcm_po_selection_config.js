@@ -15,6 +15,7 @@ define([], () => {
       vendor: 'custrecord_lcm_vendor',
       subsidiary: 'custrecord_lcm_subsidiary',
       selectedPurchaseOrders: 'custrecord_lcm_selected_pos',
+      lcNumber: 'custrecord_lcm_lc_number',
       lcType: 'custrecord_lcm_lc_type',
       shipmentStatus: 'custrecord_lcm_shipment_status',
       shipmentNumber: 'custrecord_lcm_shipment_number',
@@ -113,6 +114,7 @@ define([], () => {
   const TRANSACTION_FIELDS = {
     vendorBill: {
       billType: 'custbody12',
+      lcNumber: 'custbody_lc_number',
       landedCostMethod: 'landedcostmethod',
     },
     vendorBillLine: {
@@ -126,6 +128,7 @@ define([], () => {
       // One deterministic marker per LCM/PO receipt. It allows a rerun to reconnect LCM
       // items to a receipt saved before the child-row link could be persisted.
       sourceKey: 'custbody_lcm_ir_source_key',
+      lcNumber: 'custbody_lc_number',
       landedCostMethod: 'landedcostmethod',
     },
     purchaseOrder: {

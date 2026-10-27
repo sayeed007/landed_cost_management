@@ -269,7 +269,9 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect', './import_lc
         }
 
         /**
-         * Group costs by Item Receipt for efficient syncing
+         * Group costs by Item Receipt and category for efficient syncing.
+         * NetSuite supports one source transaction per category, so multiple bills are
+         * intentionally written as one cumulative Manual amount.
          * @param {Array} costs - Array of cost objects
          * @returns {Object} Costs grouped by Item Receipt ID
          */
@@ -279,11 +281,25 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect', './import_lc
             costs.forEach(function (cost) {
                 const irId = cost.itemReceiptId;
                 if (!grouped[irId]) {
-                    grouped[irId] = [];
+                    grouped[irId] = {};
                 }
-                grouped[irId].push(cost);
+                const categoryId = String(cost.costCategory || '');
+                if (!categoryId) return;
+                if (!grouped[irId][categoryId]) {
+                    grouped[irId][categoryId] = Object.assign({}, cost, {
+                        amount: 0,
+                        costSource: '1',
+                        sourceTransaction: null
+                    });
+                }
+                grouped[irId][categoryId].amount += parseFloat(cost.amount) || 0;
             });
 
+            Object.keys(grouped).forEach(function (irId) {
+                grouped[irId] = Object.keys(grouped[irId]).map(function (categoryId) {
+                    return grouped[irId][categoryId];
+                });
+            });
             return grouped;
         }
 
@@ -322,31 +338,6 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect', './import_lc
 
                     // Get the costs to sync for this IR
                     const costsToSync = costsByItemReceipt[irId];
-
-                    // NEW: Read existing costs BEFORE clearing
-                    const existingCosts = readExistingLandedCosts(irRecord);
-
-                    // NEW: Validate costs for duplicates
-                    const validation = validateCostsForDuplicates(costsToSync, existingCosts);
-
-                    if (validation.hasDuplicates) {
-                        // Enhance duplicates with category names
-                        const enhancedDuplicates = enhanceDuplicatesWithCategoryNames(validation.duplicates);
-
-                        log.error(methodName,
-                            'Duplicate cost categories detected on IR ' + irId + ':\n' +
-                            enhancedDuplicates.map(d => '- ' + d.categoryName + ' (ID: ' + d.categoryId + '): ' + d.message).join('\n'));
-
-                        results.failedCount++;
-                        results.details.push({
-                            itemReceiptId: irId,
-                            status: 'failed',
-                            error: 'Duplicate cost categories detected: ' +
-                                enhancedDuplicates.map(d => d.categoryName + ' (ID: ' + d.categoryId + ')').join(', '),
-                            duplicates: enhancedDuplicates
-                        });
-                        continue; // Skip this Item Receipt
-                    }
 
                     // Clear existing landed costs on IR
                     clearItemReceiptLandedCosts(irRecord);
@@ -740,24 +731,12 @@ define(['N/record', 'N/search', 'N/log', 'N/runtime', 'N/redirect', './import_lc
                             value: amountToSet
                         });
 
-                        // Set source (1=MANUAL from IR, 2=OTHTRAN from Bill)
-                        const sourceValue = cost.costSource === '1' ? 'MANUAL' : 'OTHTRAN';
+                        // Always use the cumulative Manual amount. A category cannot link multiple bills.
+                        const sourceValue = 'MANUAL';
                         irRecord.setValue({
                             fieldId: 'landedcostsource' + categoryId,
                             value: sourceValue
                         });
-
-                        // Set source transaction if applicable
-                        if (cost.costSource === '2' && cost.sourceTransaction) {
-                            try {
-                                irRecord.setValue({
-                                    fieldId: 'landedcostsourcetran' + categoryId,
-                                    value: cost.sourceTransaction
-                                });
-                            } catch (e) {
-                                log.debug(methodName, 'Could not set source transaction: ' + e.message);
-                            }
-                        }
 
                         log.debug(methodName,
                             'Applied cost - Category: ' + categoryId +

@@ -1,6 +1,6 @@
 # Landed Cost Management PO Selection SuiteScript
 
-Last updated: 2026-10-06
+Last updated: 2026-10-25
 
 ## Requirement Implemented
 
@@ -90,6 +90,12 @@ Create these before deploying the scripts:
    - Type: `Free-Form Text`, hidden, applies to Item Receipt only
    - Purpose: idempotency marker `LCM<root id>::PO<PO id>` that lets a rerun relink a receipt rather than receive inventory twice.
 
+12. Transaction body field
+   - Label: `Landed Cost Management`
+   - ID: `custbody_lcm_ir_management`
+   - Type: `List/Record`, `customrecord_landed_cost_management`, applies to Item Receipt only
+   - Purpose: user-selected authoritative LCM source for standard PO-created Item Receipt landed-cost prefill.
+
 10. Child field on `Landed Cost`
    - Label: `Vendor Name`
    - ID: `custrecord_lcm_lcm_vendor`
@@ -163,6 +169,20 @@ Upload all files into the same File Cabinet folder so the relative module import
    - File: `lcm_cost_item_map_user_event.js`
    - Deploy on `CUSTOMRECORD_LCM_COST_ITEM_MAP`.
    - `beforeSubmit`: auto-names mapping rows, validates active item selection, and blocks duplicate active mappings for the same LC Cost Category.
+
+7. User Event
+   - File: `lcm_item_receipt_user_event.js`
+   - Script ID: `customscript_lcm_item_receipt_ue`
+   - Deployment ID: `customdeploy_lcm_item_receipt_ue`
+   - Deploy on `Item Receipt`.
+   - `beforeSubmit`: validates and applies a newly selected LCM; `afterSubmit`: links LCM Items, recalculates allocation, and finalizes GRN allocation.
+
+8. Client Script
+   - File: `lcm_item_receipt_lcm_cost_prefill_client.js`
+   - Script ID: `customscript_lcm_ir_cost_prefill_cs`
+   - Deployment ID: `customdeploy_lcm_ir_cost_prefill_cs`
+   - Deploy on `Item Receipt`.
+   - `fieldChanged`: calls the read-only `prefillLandedCosts` action when `custbody_lcm_ir_management` changes. It clears legacy Import LC Master costs and renders the server-validated LCM costs; it does not change Item Receipt item lines or inventory detail.
 
 ## Behavior
 
@@ -280,21 +300,33 @@ If the child sublist is not editable through `currentRecord`, keep the User Even
 
 ## Standalone Item Receipt to LCM Linking
 
-Deploy these SDF objects with the LCM project:
+Deploy these transaction field/Suitelet SDF objects with the LCM project:
 
 - `custbody_lcm_ir_management.xml`: visible Item Receipt body select to `customrecord_landed_cost_management`.
-- `customscript_lcm_item_receipt_sl.xml`: `customscript_lcm_ir_lcm_sl` / `customdeploy_lcm_ir_lcm_sl`, the filtered picker Suitelet.
+- `customscript_lcm_ir_lcm_sl.xml`: `customscript_lcm_ir_lcm_sl` / `customdeploy_lcm_ir_lcm_sl`, the filtered picker Suitelet and read-only `prefillLandedCosts` JSON endpoint.
+- `docs/sdf/customscript_lcm_item_receipt_ue.xml`: account-portability reference for the `customscript_lcm_item_receipt_ue` / `customdeploy_lcm_item_receipt_ue` Item Receipt deployment.
+- `docs/sdf/customscript_lcm_ir_cost_prefill_cs.xml`: account-portability reference for the `customscript_lcm_ir_cost_prefill_cs` / `customdeploy_lcm_ir_cost_prefill_cs` Item Receipt client deployment.
 
 Files:
 
 - `lcm_item_receipt_user_event.js`
 - `lcm_item_receipt_lcm_suitelet.js`
+- `lcm_item_receipt_lcm_cost_prefill_client.js`
 
-The account's SDF metadata does not expose the native `itemreceipt` dependency, so the Item Receipt User Event XML template is kept at `docs/sdf/customscript_lcm_item_receipt_ue.xml` and must be created/deployed from NetSuite UI with record type `Item Receipt` after the File Cabinet upload. This is an account deployment limitation, not a runtime dependency; the script itself is `lcm_item_receipt_user_event.js` and the separate picker Suitelet is deployed by SDF.
+The account accepts the standard `itemreceipt` record type in these two SDF script deployments. They are therefore kept in `src/Objects` and deployed repeatably with the project; the matching `docs/sdf/` templates are retained only as an account-portability reference. This is deployment metadata, not a runtime dependency.
 
 The Item Receipt User Event intentionally does not set `form.clientScriptModulePath`; the existing Item Receipt Bulk Receive scripts remain separate and unchanged. On PO Item Receipt create forms it renders `Create Item Receipt from LCM`. The picker accepts only an Import LCM with status `In Transit` or `Partially Received`, created Bill rows, positive item rows for the current PO, and no existing LCM/PO receipt link. POST repeats those checks before transforming the PO with LCM-controlled item quantities, locations, and landed costs.
+
+On a normal saved-from-PO Item Receipt, the user may select `Landed Cost Management` directly. The dedicated client immediately calls `prefillLandedCosts`; selecting an LCM clears `custbody_ir_lc_master_ref` and legacy native values, then fills the native LCM method/category/source/Bill/manual fields. The User Event repeats this validation and application on save, so the client is only a UX accelerator. Exactly one Bill for a category is linked as `Other Transaction`; categories spanning multiple Bills use calculated Manual amounts.
 
 The PO-side picker has its own client script and auto-submits when the LCM selector changes, removing the extra Review click. The visible submit button remains as a fallback.
 The same form then renders a table with `Item`, `Receiving Location`, `Lot/Serial Number`, and `Bin Number (Optional)` columns.
 
-After linking, server validation locks the LCM-controlled Item Receipt plan and landed-cost fields while leaving physical inventory detail available for warehouse correction. Run `node --check` on both new scripts, then `npm run validate` and `npm run deploy`.
+After linking, server validation locks the LCM-controlled Item Receipt plan and landed-cost fields while leaving physical inventory detail available for warehouse correction. Run `node --check` on all three Item Receipt scripts, then `npm run validate` and `npm run deploy`.
+
+### 2026-10-27 correction checkpoint
+
+- The Item Receipt create form now has `Select Eligible LCM`; the selection POST is revalidated and redirects back to the original receipt with `custparam_lcm_id`, so the LCM field and native landed-cost values are applied in create mode.
+- `findGeneratedItemReceipt` must use a mainline transaction search and unique transaction IDs. Without this, a receipt with two item lines produces two search rows and triggers a false duplicate-source-key error during `afterSubmit`.
+- LCM number propagation is optional and account-safe: `custrecord_lcm_lc_number` is copied to `custbody_lc_number` where present.
+- Legacy Import LC Master synchronization is cumulative per cost category and always uses Manual source when multiple bill rows are represented on one Item Receipt.

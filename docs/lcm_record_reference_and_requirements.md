@@ -1,6 +1,6 @@
 # Landed Cost Management - Record Reference
 
-Last updated: 2026-10-06
+Last updated: 2026-10-25
 
 This document is the working record and field reference for the Landed Cost Management customization. It captures the current NetSuite custom records, field usage, and parent-child relationships. For implemented behavior and requirement chunks, see [lcm_implemented_requirements.md](./lcm_implemented_requirements.md).
 
@@ -145,7 +145,7 @@ The Item Receipt marker is a hidden transaction body field deployed by `src/Obje
 
 ## 5. Item Receipt Creation from LCM
 
-An Item Receipt create form opened from a Purchase Order exposes `Create Item Receipt from LCM`. It is implemented by `customscript_lcm_item_receipt_ue` and `customscript_lcm_ir_lcm_sl`; the User Event is deployed to Item Receipt from the template in `docs/sdf/customscript_lcm_item_receipt_ue.xml` because this account does not expose native `itemreceipt` as an SDF dependency. It does not replace or attach the existing Item Receipt Bulk Receive client script.
+An Item Receipt create form opened from a Purchase Order exposes `Create Item Receipt from LCM`. It is implemented by `customscript_lcm_item_receipt_ue` and `customscript_lcm_ir_lcm_sl`; account `9385847` accepts the standard `itemreceipt` record type in the SDF deployment XML, so the deployment is repeatable through the project deploy. The matching `docs/sdf/` templates remain as an account-portability reference. It does not replace or attach the existing Item Receipt Bulk Receive client script.
 
 - The create-time picker lists only Import LCM records whose selected PO is the current PO, Shipment Status is `In Transit` or `Partially Received`, every Bill-type Landed Cost row is `Created`, positive LCM Items exist for the PO, and the LCM/PO pair has no existing receipt link or source marker.
 - POST revalidates the PO, vendor, subsidiary, LCM status, bill rows, existing receipt markers, PO line keys, item, receive flag, quantity, and Receiving Location. It does not use a manually saved receipt as the source of the plan.
@@ -157,7 +157,17 @@ The selector and Receipt Details remain on the same Suitelet form; the details a
 
 The visible relationship field is deployed by `src/Objects/custbody_lcm_ir_management.xml`; the hidden marker remains deployed by `src/Objects/custbody_lcm_ir_source_key.xml`.
 
-## 6. Mapping Custom Record: LCM Cost Category Item Map
+## 6. Standard Item Receipt LCM Cost Prefill
+
+An Item Receipt created from an Import Purchase Order may use the visible `custbody_lcm_ir_management` selector to choose an eligible LCM before the receipt is saved. The dedicated client deployment `customscript_lcm_ir_cost_prefill_cs` calls the read-only `prefillLandedCosts` action on `customscript_lcm_ir_lcm_sl` and immediately displays the LCM allocation method, native Cost Category fields, Vendor Bill source, or calculated Manual amount.
+
+- Selecting an LCM clears the legacy Import LC Master reference `custbody_ir_lc_master_ref` and all exposed native landed-cost values. The selected LCM is authoritative; Import LC Master and LCM landed costs do not coexist on one receipt.
+- The server-side `customscript_lcm_item_receipt_ue` deployment revalidates the PO, vendor, subsidiary, Import LCM type, shipment status, created Bill rows, positive current-PO LCM Items, PO line/item/quantity/receiving-location plan, and the one-LCM-per-PO rule before saving.
+- A category supplied by exactly one created Vendor Bill uses `Other Transaction` plus that Bill. A category supplied by multiple Bills uses `Manual` plus the calculated current-PO amount. Different categories remain separate native fields.
+- After save, the User Event links LCM Items, recalculates allocation, marks Bill rows allocated only after successful links, and refreshes Shipment Status. Managed receipts reject changes to LCM-controlled receipt and landed-cost values; physical inventory detail remains NetSuite-owned.
+- The legacy Import LC Master client and independent Bulk Receive scripts remain unchanged when no LCM is selected.
+
+## 7. Mapping Custom Record: LCM Cost Category Item Map
 
 | Property | Value |
 | --- | --- |
@@ -185,3 +195,10 @@ Mapping behavior:
 
 - [Implemented requirements](./lcm_implemented_requirements.md)
 - [PO selection deployment notes](./lcm_po_selection_deployment.md)
+
+## 8. Current Item Receipt correction
+
+- `Select Eligible LCM` is a create-time action on PO Item Receipts. It uses the existing LCM picker, filters by the current PO, returns the selected ID to the native form, and lets the existing LCM prefill client populate landed-cost fields.
+- Generated Vendor Bills and Item Receipts copy `custrecord_lcm_lc_number` to `custbody_lc_number` only when the optional account field accepts the value.
+- The generated-receipt lookup is mainline-only and ID-deduplicated; one receipt with several item lines is not a duplicate receipt.
+- Import LC Master bill costs are grouped by Item Receipt and Cost Category and written as one cumulative Manual amount per category.

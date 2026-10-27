@@ -1,0 +1,17 @@
+<clientscript scriptid="customscript_lcm_ir_cost_prefill_cs">
+    <name>LCM Item Receipt Cost Prefill</name>
+    <scriptfile>[/SuiteScripts/landed-cost-management/lcm_item_receipt_lcm_cost_prefill_client.js]</scriptfile>
+    <isinactive>F</isinactive>
+    <notifyadmins>F</notifyadmins>
+    <notifyowner>F</notifyowner>
+    <notifyuser>F</notifyuser>
+    <scriptdeployments>
+        <scriptdeployment scriptid="customdeploy_lcm_ir_cost_prefill_cs">
+            <status>RELEASED</status>
+            <recordtype>itemreceipt</recordtype>
+            <isdeployed>T</isdeployed>
+            <loglevel>AUDIT</loglevel>
+            <allroles>T</allroles>
+        </scriptdeployment>
+    </scriptdeployments>
+</clientscript>

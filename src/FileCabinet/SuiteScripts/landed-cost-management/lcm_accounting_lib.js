@@ -287,6 +287,7 @@ define(
 
     assertParentAccessible(preview.parentId);
     preview.shipmentNumber = getParentShipmentNumber(preview.parentId);
+    preview.lcNumber = getParentAccountingDefaults(preview.parentId).lcNumber || '';
     const billRows = fetchLandedCostRows(preview.parentId).filter((row) => row.targetMode === MODES.bill);
     preview.createdBillRows = billRows.filter((row) => row.isCreated);
     preview.pendingBillRows = billRows.filter((row) => !row.isCreated);
@@ -326,6 +327,7 @@ define(
           purchaseOrderText: row.purchaseOrderText || row.purchaseOrderId,
           exchangeRate: row.exchangeRate || 1,
           currencyText: row.poCurrencyText || '',
+          lcNumber: preview.lcNumber,
           rows: [],
           action: 'Create',
           existingReceiptId: '',
@@ -767,6 +769,7 @@ define(
     applyItemReceiptLandedCosts(receipt, data.group);
     setRequiredItemReceiptLcmManagement(receipt, parentId, data.purchaseOrderText);
     setRequiredItemReceiptSourceKey(receipt, data.sourceKey, data.purchaseOrderText);
+    setOptionalTransactionLcNumber(receipt, data.group.lcNumber);
     appendItemReceiptMemo(receipt, parentId, data.purchaseOrderText);
 
     let savedId;
@@ -795,6 +798,54 @@ define(
         }`
       );
     }
+  }
+
+  function applySelectedLcmToItemReceipt(receipt, parentId) {
+    const purchaseOrderId = normalizeValue(getRecordValue(receipt, 'createdfrom')).trim();
+    if (!purchaseOrderId) throw new Error('The Item Receipt must be created from a Purchase Order.');
+
+    // This is the authoritative server-side handoff from legacy Import LC Master data to LCM.
+    // The client performs the same clear for immediate UX, but this protects API/import saves.
+    loadPurchaseOrderReceiptContext(purchaseOrderId);
+    clearLegacyItemReceiptLandedCostData(receipt);
+
+    const data = buildItemReceiptLinkData('', parentId, {
+      receipt,
+      requireUnassigned: true,
+    });
+    if (data.errors.length) throw new Error(data.errors.join('\n'));
+
+    applyItemReceiptLandedCosts(receipt, data.group);
+    setRequiredItemReceiptLcmManagement(receipt, parentId, data.purchaseOrderText);
+    setRequiredItemReceiptSourceKey(receipt, data.sourceKey, data.purchaseOrderText);
+    setOptionalTransactionLcNumber(receipt, data.group.lcNumber);
+    appendItemReceiptMemo(receipt, parentId, data.purchaseOrderText);
+    return data;
+  }
+
+  function clearLegacyItemReceiptLandedCostData(receipt) {
+    try {
+      receipt.setValue({ fieldId: 'custbody_ir_lc_master_ref', value: '' });
+    } catch (error) {
+      // The legacy field is account-dependent and may not be present on every Item Receipt form.
+    }
+
+    let fields = [];
+    try {
+      fields = receipt.getFields() || [];
+    } catch (error) {
+      fields = [];
+    }
+    fields
+      .filter((fieldId) => /^landedcost(?:category|amount|source|sourcetran)/i.test(String(fieldId)))
+      .forEach((fieldId) => {
+        try {
+          receipt.setValue({ fieldId, value: /^landedcostamount/i.test(String(fieldId)) ? 0 : '' });
+        } catch (error) {
+          // Optional landed-cost fields vary by account form; the apply step below fails clearly
+          // if an amount or source field required by this LCM is unavailable.
+        }
+      });
   }
 
   function validateManagedItemReceipt(receipt, oldRecord, eventType) {
@@ -998,6 +1049,7 @@ define(
       return {
         subsidiary: getRecordValue(rec, FIELDS.landedCostManagement.subsidiary),
         subsidiaryText: getRecordText(rec, FIELDS.landedCostManagement.subsidiary),
+        lcNumber: getRecordValue(rec, FIELDS.landedCostManagement.lcNumber),
       };
     } catch (error) {
       return {};
@@ -1009,6 +1061,7 @@ define(
       row.subsidiary = parentDefaults.subsidiary;
       row.subsidiaryText = parentDefaults.subsidiaryText || row.subsidiaryText;
     }
+    if (!row.lcNumber && parentDefaults.lcNumber) row.lcNumber = parentDefaults.lcNumber;
     row.billLineTypeText = row.billLineTypeText || DEFAULTS.billLineTypeText;
     row.billTypeText = DEFAULTS.billTypeText;
     applyCostItemMapDefaults(row);
@@ -1854,6 +1907,7 @@ define(
       setIfPresent(bill, 'exchangerate', firstRow.exchangeRate);
       setIfPresent(bill, 'trandate', toDateObject(firstRow.effectiveDate));
       setIfPresent(bill, 'memo', `LCM ${firstRow.memo || ''}`.trim());
+      setOptionalTransactionLcNumber(bill, firstRow.lcNumber);
     }
 
     // Cost Category must be stamped on the line as it is added. Tagging the line is what
@@ -3088,6 +3142,7 @@ define(
     const sourceKey = buildItemReceiptSourceKey(parentId, group.purchaseOrderId);
     setRequiredItemReceiptLcmManagement(receipt, parentId, group.purchaseOrderText);
     setRequiredItemReceiptSourceKey(receipt, sourceKey, group.purchaseOrderText);
+    setOptionalTransactionLcNumber(receipt, group.lcNumber);
     appendItemReceiptMemo(receipt, parentId, group.purchaseOrderText);
     applyItemReceiptLandedCosts(receipt, group);
 
@@ -3639,6 +3694,7 @@ define(
       vendorText: getRecordText(parent, f.vendor),
       subsidiaryId: normalizeValue(getRecordValue(parent, f.subsidiary)).trim(),
       subsidiaryText: getRecordText(parent, f.subsidiary),
+      lcNumber: normalizeValue(getRecordValue(parent, f.lcNumber)).trim(),
       lcTypeText: getRecordText(parent, f.lcType) || normalizeValue(getRecordValue(parent, f.lcType)),
       shipmentStatusText: getRecordText(parent, f.shipmentStatus) || normalizeValue(getRecordValue(parent, f.shipmentStatus)),
       selectedPurchaseOrders: normalizeIdList(getRecordValue(parent, f.selectedPurchaseOrders)),
@@ -3661,10 +3717,18 @@ define(
         errors.push(`LCM ${parentId} has Shipment Status ${source.shipmentStatusText || '(blank)'}, not In Transit or Partially Received.`);
       }
     }
-    if (source.vendorId && context.vendorId && source.vendorId !== context.vendorId) {
+    if (!source.vendorId) {
+      errors.push(`LCM ${parentId} has no Vendor.`);
+    } else if (!context.vendorId) {
+      errors.push(`Item Receipt ${context.itemReceiptId || ''} has no Vendor.`.trim());
+    } else if (source.vendorId !== context.vendorId) {
       errors.push(`LCM ${parentId} Vendor does not match the Item Receipt vendor.`);
     }
-    if (source.subsidiaryId && context.subsidiaryId && source.subsidiaryId !== context.subsidiaryId) {
+    if (!source.subsidiaryId) {
+      errors.push(`LCM ${parentId} has no Subsidiary.`);
+    } else if (!context.subsidiaryId) {
+      errors.push(`Item Receipt ${context.itemReceiptId || ''} has no Subsidiary.`.trim());
+    } else if (source.subsidiaryId !== context.subsidiaryId) {
       errors.push(`LCM ${parentId} Subsidiary does not match the Item Receipt subsidiary.`);
     }
 
@@ -3709,6 +3773,76 @@ define(
       throw error;
     }
     return source;
+  }
+
+  function getItemReceiptLcmPrefill(parentId, context) {
+    const requestedParentId = normalizeValue(parentId).trim();
+    const purchaseOrderId = normalizeValue(context && context.purchaseOrderId).trim();
+    const errors = [];
+    if (!requestedParentId) errors.push('Landed Cost Management record is required.');
+    if (!purchaseOrderId) errors.push('Purchase Order is required.');
+    if (errors.length) return { ok: false, lcmId: requestedParentId, errors, costs: [] };
+
+    try {
+      // Never trust vendor/subsidiary values supplied by the browser. Re-read the PO so the
+      // prefill and save-time validation use the same account-authoritative context.
+      const purchaseOrderContext = loadPurchaseOrderReceiptContext(purchaseOrderId);
+      const source = loadLcmReceiptSource(requestedParentId, purchaseOrderContext, {
+        requireReadyStatus: true,
+        requireUnassigned: true,
+      });
+      const allocation = buildReceiptLandedCostAllocations(
+        fetchLcmReceiptItems(requestedParentId),
+        source.createdBillRows
+      );
+      if (allocation.errors.length) {
+        return {
+          ok: false,
+          lcmId: requestedParentId,
+          purchaseOrderId,
+          purchaseOrderText: purchaseOrderContext.purchaseOrderText,
+          errors: allocation.errors,
+          costs: [],
+        };
+      }
+
+      const poAllocation = allocation.byPurchaseOrder[purchaseOrderId];
+      if (!poAllocation) {
+        return {
+          ok: false,
+          lcmId: requestedParentId,
+          purchaseOrderId,
+          purchaseOrderText: purchaseOrderContext.purchaseOrderText,
+          errors: [`No landed-cost allocation was calculated for ${purchaseOrderContext.purchaseOrderText}.`],
+          costs: [],
+        };
+      }
+
+      return {
+        ok: true,
+        lcmId: requestedParentId,
+        purchaseOrderId,
+        purchaseOrderText: purchaseOrderContext.purchaseOrderText,
+        lcNumber: source.lcNumber || '',
+        allocationMethodText: allocation.allocationMethodText,
+        costs: poAllocation.landedCosts.map((entry) => ({
+          costCategory: entry.costCategory || '',
+          costCategoryText: entry.costCategoryText || entry.costCategory || '',
+          amount: roundCurrency(entry.amount),
+          source: entry.linkBillId ? 'OTHTRAN' : 'MANUAL',
+          sourceBillId: entry.linkBillId || '',
+        })),
+        errors: [],
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        lcmId: requestedParentId,
+        purchaseOrderId,
+        errors: error.validationErrors || [error.message || String(error)],
+        costs: [],
+      };
+    }
   }
 
   function buildItemReceiptLinkData(itemReceiptOrId, parentId, options) {
@@ -3773,6 +3907,7 @@ define(
       landedCosts: poAllocation ? poAllocation.landedCosts : [],
       baseLandedCostAmount: poAllocation ? poAllocation.baseAmount : 0,
       allocationMethodText: allocation.allocationMethodText,
+      lcNumber: source.lcNumber || '',
     };
 
     if (!(options && options.requireUnassigned)) {
@@ -3949,7 +4084,9 @@ define(
       if (entry.linkBillId) {
         // Linked to the Vendor Bill LCM created, so the bill shows in the receipt's Landed Cost
         // tab. No silent Manual fallback: that would hide exactly the missing link.
-        if (!setItemReceiptLandedCostSourceBill(receipt, entry, entry.linkBillId)) {
+        // NetSuite disables the amount field after Other Transaction is selected. Set it first,
+        // matching the working Import LC Master flow.
+        if (!setItemReceiptLandedCostAmount(receipt, entry, entry.amount) || !setItemReceiptLandedCostSourceBill(receipt, entry, entry.linkBillId)) {
           throw new Error(
             `Item Receipt for PO ${group.purchaseOrderText} could not link Vendor Bill ${entry.linkBillId} as the landed cost source for category ${
               entry.costCategoryText || entry.costCategory
@@ -4082,7 +4219,9 @@ define(
     search
       .create({
         type: search.Type.ITEM_RECEIPT,
-        filters: [[TRANSACTION_FIELDS.itemReceipt.sourceKey, 'is', sourceKey]],
+        // Transaction searches return one row per item line unless mainline is explicit.
+        // A two-line receipt must still be one source receipt for this LCM/PO pair.
+        filters: [[TRANSACTION_FIELDS.itemReceipt.sourceKey, 'is', sourceKey], 'AND', ['mainline', 'is', 'T']],
         columns: ['internalid', 'tranid'],
       })
       .run()
@@ -4093,21 +4232,55 @@ define(
         });
         return true;
       });
-    if (matches.length > 1) {
+    const uniqueMatches = uniqueItemReceiptMatches(matches);
+    if (uniqueMatches.length > 1) {
       throw new Error(`Multiple Item Receipts use LCM source key ${sourceKey}. Resolve the duplicate markers before rerunning.`);
     }
-    return matches[0] || null;
+    return uniqueMatches[0] || null;
+  }
+
+  function uniqueItemReceiptMatches(matches) {
+    const byId = {};
+    (matches || []).forEach((match) => {
+      const id = normalizeValue(match && match.id).trim();
+      if (id && !byId[id]) byId[id] = { id, tranid: normalizeValue(match.tranid).trim() || id };
+    });
+    return Object.keys(byId).map((id) => byId[id]);
   }
 
   function linkLcmItemsToItemReceipt(rows, itemReceiptId) {
-    (rows || []).forEach((row) => {
-      record.submitFields({
-        type: RECORDS.lcmItems,
-        id: row.id,
-        values: { [FIELDS.lcmItems.itemReceipt]: String(itemReceiptId) },
-        options: { enableSourcing: true, ignoreMandatoryFields: true },
+    const receiptId = String(itemReceiptId);
+    const changed = [];
+    try {
+      (rows || []).forEach((row) => {
+        const previousReceiptId = normalizeValue(row.itemReceiptId).trim();
+        if (previousReceiptId === receiptId) return;
+        record.submitFields({
+          type: RECORDS.lcmItems,
+          id: row.id,
+          values: { [FIELDS.lcmItems.itemReceipt]: receiptId },
+          options: { enableSourcing: true, ignoreMandatoryFields: true },
+        });
+        changed.push({ id: row.id, previousReceiptId });
       });
-    });
+    } catch (error) {
+      changed.reverse().forEach((row) => {
+        try {
+          record.submitFields({
+            type: RECORDS.lcmItems,
+            id: row.id,
+            values: { [FIELDS.lcmItems.itemReceipt]: row.previousReceiptId || '' },
+            options: { enableSourcing: true, ignoreMandatoryFields: true },
+          });
+        } catch (rollbackError) {
+          log.error({
+            title: 'LCM Item Receipt link rollback failed',
+            details: `LCM Item ${row.id}: ${rollbackError.message || rollbackError}`,
+          });
+        }
+      });
+      throw error;
+    }
   }
 
   function finalizeCostAllocationAfterReceipts(parentId, rows, existingReceiptItems) {
@@ -4122,6 +4295,29 @@ define(
     // every positive-quantity item row is linked to its receipt.
     markCostRowsAllocated(costRows, collectItemReceiptNumbers(receiptItems));
     return { complete: true, allocatedRowCount: costRows.length };
+  }
+
+  function finalizeSelectedLcmItemReceipt(itemReceiptId, parentId) {
+    const data = buildItemReceiptLinkData(itemReceiptId, parentId, { requireUnassigned: false });
+    if (data.errors.length) throw new Error(data.errors.join('\n'));
+
+    const receiptId = String(itemReceiptId);
+    const rowsToLink = data.lcmItems.filter(
+      (row) => !row.itemReceiptId || String(row.itemReceiptId) === receiptId
+    );
+    linkLcmItemsToItemReceipt(rowsToLink, receiptId);
+
+    // Recalculate from all created Bill rows after the child links succeed. Only then may the
+    // existing finalizer mark Landed Cost rows as allocated in GRN.
+    allocateCreatedCosts(parentId, data.createdBillRows, { reset: true });
+    const finalized = finalizeCostAllocationAfterReceipts(parentId, data.createdBillRows);
+    shipmentStatus.recalculate(parentId);
+    return {
+      itemReceiptId: receiptId,
+      lcmId: String(parentId),
+      costAllocated: finalized.complete,
+      allocatedRowCount: finalized.allocatedRowCount,
+    };
   }
 
   function collectItemReceiptNumbers(items) {
@@ -4248,6 +4444,23 @@ define(
     rec.setValue({ fieldId, value });
   }
 
+  function setOptionalTransactionLcNumber(rec, lcNumber) {
+    const value = normalizeValue(lcNumber).trim();
+    if (!value) return;
+    const fieldId = TRANSACTION_FIELDS.itemReceipt.lcNumber;
+    try {
+      rec.setValue({ fieldId, value });
+      if (normalizeValue(getRecordValue(rec, fieldId)).trim() === value) return;
+    } catch (ignored) {
+      // The account may omit this compatibility field or expose it as a list.
+    }
+    try {
+      rec.setText({ fieldId, text: value });
+    } catch (ignored) {
+      // The LCM source remains authoritative when the optional field is unavailable.
+    }
+  }
+
   function setCurrentIfPresent(rec, sublistId, fieldId, value) {
     if (value === null || value === undefined || value === '') return;
     rec.setCurrentSublistValue({ sublistId, fieldId, value });
@@ -4316,6 +4529,10 @@ define(
     createTransactions,
     createItemReceipts,
     attachLcmToItemReceipt,
+    getItemReceiptLcmPrefill,
+    uniqueItemReceiptMatches,
+    applySelectedLcmToItemReceipt,
+    finalizeSelectedLcmItemReceipt,
     fetchLandedCostRows,
     getItemReceiptLinkState,
     getAllocationMethodDefault,

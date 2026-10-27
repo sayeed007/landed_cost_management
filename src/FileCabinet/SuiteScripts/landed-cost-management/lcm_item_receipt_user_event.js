@@ -2,8 +2,9 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/error', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './lcm_accounting_lib'], (
+define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './lcm_accounting_lib'], (
   error,
+  log,
   serverWidget,
   url,
   config,
@@ -37,11 +38,35 @@ define(['N/error', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', '.
         label: 'Create Item Receipt from LCM',
         functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(link)}')`,
       });
+      context.form.addButton({
+        id: 'custpage_lcm_ir_select_eligible_lcm',
+        label: 'Select Eligible LCM',
+        functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(
+          url.resolveScript({
+            scriptId: config.SCRIPTS.itemReceiptLcmSuitelet.scriptId,
+            deploymentId: config.SCRIPTS.itemReceiptLcmSuitelet.deploymentId,
+            params: {
+              purchaseOrderId,
+              pickerMode: 'receiptField',
+              returnUrl: `/app/accounting/transactions/itemrcpt.nl?e=T&memdoc=0&whence=&transform=purchord&id=${encodeURIComponent(
+                purchaseOrderId
+              )}&targetsub=-1`,
+            },
+          })
+        )}')`,
+      });
     }
   }
 
   function beforeSubmit(context) {
     try {
+      const current = accounting.getItemReceiptLinkState(context.newRecord);
+      const previous = context.oldRecord
+        ? accounting.getItemReceiptLinkState(context.oldRecord)
+        : { parentId: '', sourceKey: '' };
+      if (current.parentId && !previous.parentId && !previous.sourceKey) {
+        accounting.applySelectedLcmToItemReceipt(context.newRecord, current.parentId);
+      }
       accounting.validateManagedItemReceipt(
         context.newRecord,
         context.oldRecord,
@@ -51,6 +76,27 @@ define(['N/error', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', '.
       throw error.create({
         name: 'LCM_ITEM_RECEIPT_VALIDATION',
         message: validationError.message || String(validationError),
+        notifyOff: false,
+      });
+    }
+  }
+
+  function afterSubmit(context) {
+    if (context.type === context.UserEventType.DELETE || !context.newRecord || !context.newRecord.id) return;
+    const state = accounting.getItemReceiptLinkState(context.newRecord);
+    const parentId = state.parentId || state.sourceParentId;
+    if (!parentId) return;
+
+    try {
+      accounting.finalizeSelectedLcmItemReceipt(context.newRecord.id, parentId);
+    } catch (finalizationError) {
+      log.error({
+        title: 'LCM Item Receipt finalization failed',
+        details: `Item Receipt ${context.newRecord.id}, LCM ${parentId}: ${finalizationError.message || finalizationError}`,
+      });
+      throw error.create({
+        name: 'LCM_ITEM_RECEIPT_FINALIZATION',
+        message: finalizationError.message || String(finalizationError),
         notifyOff: false,
       });
     }
@@ -117,5 +163,5 @@ define(['N/error', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', '.
       .replace(/\n/g, '\\n');
   }
 
-  return { beforeLoad, beforeSubmit };
+  return { beforeLoad, beforeSubmit, afterSubmit };
 });

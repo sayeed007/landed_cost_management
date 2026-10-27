@@ -357,21 +357,17 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
          * @private
          */
         /**
-         * Adds one LC Master cost row into the per-category totals.
-         * NetSuite lets only ONE transaction be linked as a category's source, so a category is linked
-         * to its Vendor Bill only while every row of it comes from that same bill. As soon as the rows
-         * mix bills, or mix a bill with a manual amount, the category becomes Manual with the
-         * collective amount, so every bill still counts on the receipt.
+         * Adds one LC Master cost row into the per-category totals. NetSuite permits one source
+         * transaction per category, so the legacy flow deliberately uses the cumulative Manual value.
          * @private
          */
         function _addCostToCategory(byCategory, cost) {
             const key = String(cost.costCategory);
-            const isLinked = String(cost.source) === CONFIG.SOURCE_LIST.TRANSACTION && !!cost.sourceTransaction;
             const entry = {
                 costCategory: cost.costCategory,
                 amount: cost.amount,
-                source: isLinked ? CONFIG.SOURCE_LIST.TRANSACTION : CONFIG.SOURCE_LIST.MANUAL,
-                sourceTransaction: isLinked ? String(cost.sourceTransaction) : null
+                source: CONFIG.SOURCE_LIST.MANUAL,
+                sourceTransaction: null
             };
             const existing = byCategory[key];
             if (!existing) {
@@ -379,10 +375,6 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
                 return;
             }
             existing.amount += entry.amount;
-            if (existing.source !== entry.source || existing.sourceTransaction !== entry.sourceTransaction) {
-                existing.source = CONFIG.SOURCE_LIST.MANUAL;
-                existing.sourceTransaction = null;
-            }
         }
 
         function _loadLandedCosts(lcMasterId) {
@@ -507,30 +499,16 @@ define(['N/search', 'N/ui/dialog', 'N/log'],
                         });
                         _logDebug(methodName, 'Set ' + amountField, cost.amount);
 
-                        // Set source (e.g., landedcostsource11) - comes from LC Master
+                        // Always use the cumulative Manual amount. A category cannot link multiple bills.
                         const sourceField = CONFIG.LANDED_COST.PREFIX.SOURCE + categoryId;
                         try {
                             currentRecord.setValue({
                                 fieldId: sourceField,
-                                value: cost.source === CONFIG.SOURCE_LIST.TRANSACTION ? 'OTHTRAN' : 'MANUAL'
+                                value: 'MANUAL'
                             });
-                            _logDebug(methodName, 'Set ' + sourceField, cost.source);
+                            _logDebug(methodName, 'Set ' + sourceField, 'MANUAL');
                         } catch (e) {
                             _logDebug(methodName, 'Could not set source field', e.message);
-                        }
-
-                        // Set source transaction (e.g., landedcostsourcetran11) - only if source is TRANSACTION
-                        if (cost.source === CONFIG.SOURCE_LIST.TRANSACTION && cost.sourceTransaction) {
-                            const sourceTranField = 'landedcostsourcetran' + categoryId;
-                            try {
-                                currentRecord.setValue({
-                                    fieldId: sourceTranField,
-                                    value: cost.sourceTransaction
-                                });
-                                _logDebug(methodName, 'Set ' + sourceTranField, cost.sourceTransaction);
-                            } catch (e) {
-                                _logDebug(methodName, 'Could not set source transaction field', e.message);
-                            }
                         }
 
                         appliedCount++;
