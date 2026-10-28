@@ -8,6 +8,7 @@
     <scriptdeployments>
         <scriptdeployment scriptid="customdeploy_lcm_item_receipt_ue">
             <isdeployed>T</isdeployed>
+            <loglevel>DEBUG</loglevel>
             <recordtype>itemreceipt</recordtype>
             <status>RELEASED</status>
             <allroles>T</allroles>

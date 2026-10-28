@@ -13,15 +13,35 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
   const { SCRIPTS } = config;
   let loading = false;
   let legacySnapshot = null;
+  let receiptPlan = [];
+  let selectedLcmId = '';
+  let selectedPurchaseOrderId = '';
+
+  // Inventory Detail is read-only in client scripts; beforeSubmit synchronizes it on the server.
+  function saveRecord(context) {
+    const receipt = context.currentRecord || currentRecord.get();
+    if (!receiptPlan.length) return true;
+
+    const lcmId = selectedLcmId || getQueryParameter('custparam_lcm_id');
+    const purchaseOrderId = selectedPurchaseOrderId || getValue(receipt, 'createdfrom');
+    if (lcmId && purchaseOrderId) {
+      setLcmManagementValue(receipt, lcmId);
+      setLcmSourceKey(receipt, `LCM${lcmId}::PO${purchaseOrderId}`);
+    }
+    return true;
+  }
 
   function pageInit(context) {
     const lcmId = getQueryParameter('custparam_lcm_id');
     if (!lcmId) return;
     const receipt = context.currentRecord || currentRecord.get();
-    if (getValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcmManagement)) return;
+    const currentLcmId = getValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcmManagement);
+    if (currentLcmId && String(currentLcmId) !== String(lcmId)) return;
+    selectedLcmId = lcmId;
+    selectedPurchaseOrderId = getValue(receipt, 'createdfrom');
     try {
-      setValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcmManagement, lcmId);
-      fieldChanged({ currentRecord: receipt, fieldId: config.TRANSACTION_FIELDS.itemReceipt.lcmManagement });
+      if (!currentLcmId) setLcmManagementValue(receipt, lcmId);
+      fieldChanged({ currentRecord: receipt, fieldId: config.TRANSACTION_FIELDS.itemReceipt.lcmManagement, lcmId });
     } catch (error) {
       dialog.alert({ title: 'LCM selection failed', message: error.message || String(error) });
     }
@@ -31,8 +51,11 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
     if (loading || context.fieldId !== config.TRANSACTION_FIELDS.itemReceipt.lcmManagement) return;
 
     const receipt = context.currentRecord || currentRecord.get();
-    const lcmId = getValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcmManagement);
+    const lcmId = getValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcmManagement) || context.lcmId || '';
     if (!lcmId) {
+      receiptPlan = [];
+      selectedLcmId = '';
+      selectedPurchaseOrderId = '';
       restoreLegacyLandedCosts(receipt);
       return;
     }
@@ -43,6 +66,8 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
       clearLegacyLandedCosts(receipt);
       const purchaseOrderId = getValue(receipt, 'createdfrom');
       if (!purchaseOrderId) throw new Error('Select an LCM only on an Item Receipt created from a Purchase Order.');
+      selectedLcmId = String(lcmId).trim();
+      selectedPurchaseOrderId = String(purchaseOrderId).trim();
 
       const endpoint = url.resolveScript({
         scriptId: SCRIPTS.itemReceiptLcmSuitelet.scriptId,
@@ -60,8 +85,13 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
       const payload = JSON.parse(response.body || '{}');
       if (!payload.ok) throw new Error((payload.errors || [payload.message || 'LCM landed cost prefill failed.']).join('\n'));
 
+      selectedLcmId = String(payload.lcmId || lcmId).trim();
+      selectedPurchaseOrderId = String(payload.purchaseOrderId || purchaseOrderId).trim();
       applyPrefill(receipt, payload);
     } catch (error) {
+      receiptPlan = [];
+      selectedLcmId = '';
+      selectedPurchaseOrderId = '';
       restoreLegacyLandedCosts(receipt);
       dialog.alert({
         title: 'LCM landed cost prefill failed',
@@ -73,6 +103,16 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
   }
 
   function applyPrefill(receipt, payload) {
+    receiptPlan = payload.receiptItems || [];
+    applyReceiptPlan(receipt, receiptPlan);
+    const lcmId = String(payload.lcmId || selectedLcmId || getQueryParameter('custparam_lcm_id') || '').trim();
+    const purchaseOrderId = String(payload.purchaseOrderId || selectedPurchaseOrderId || getValue(receipt, 'createdfrom') || '').trim();
+    if (lcmId && purchaseOrderId) {
+      selectedLcmId = lcmId;
+      selectedPurchaseOrderId = purchaseOrderId;
+      setLcmManagementValue(receipt, lcmId);
+      setLcmSourceKey(receipt, `LCM${lcmId}::PO${purchaseOrderId}`);
+    }
     if (payload.lcNumber) setOptionalValueOrText(receipt, config.TRANSACTION_FIELDS.itemReceipt.lcNumber, payload.lcNumber);
     setTextOrValue(receipt, 'landedcostmethod', payload.allocationMethodText || 'Value');
     (payload.costs || []).forEach((cost) => {
@@ -92,6 +132,62 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
       }
 
       setTextOrValue(receipt, sourceField, 'Manual', 'MANUAL');
+    });
+  }
+
+  function applyReceiptPlan(receipt, rows) {
+    if (!rows.length) throw new Error('The selected LCM has no positive Quantity Receipt rows for this Purchase Order.');
+
+    const lineByRow = rows.map((row) => ({ row, line: findReceiptLine(receipt, row) }));
+    const missing = lineByRow.filter((entry) => entry.line < 0);
+    if (missing.length) {
+      throw new Error(`Could not match LCM Item line(s) on the Item Receipt: ${missing.map((entry) => entry.row.id).join(', ')}.`);
+    }
+
+    const selectedLines = new Set(lineByRow.map((entry) => entry.line));
+    const lineCount = receipt.getLineCount({ sublistId: 'item' });
+    for (let line = 0; line < lineCount; line += 1) {
+      receipt.selectLine({ sublistId: 'item', line });
+      setCurrentSublistValue(receipt, 'itemreceive', selectedLines.has(line));
+      const entry = lineByRow.find((candidate) => candidate.line === line);
+      if (entry) {
+        if (entry.row.receivingLocation) setCurrentSublistValue(receipt, 'location', entry.row.receivingLocation);
+        // Do not suppress native sourcing here. On a partial receipt NetSuite must refresh the
+        // transformed Inventory Detail quantity from the LCM quantity before the user opens it.
+        setCurrentSublistValue(receipt, 'quantity', entry.row.quantity);
+      }
+      receipt.commitLine({ sublistId: 'item' });
+    }
+  }
+
+  function findReceiptLine(receipt, row) {
+    const lineCount = receipt.getLineCount({ sublistId: 'item' });
+    const orderLineCandidates = (row.orderLineCandidates || []).map((value) => String(value));
+    const itemMatches = [];
+    for (let line = 0; line < lineCount; line += 1) {
+      const itemId = String(receipt.getSublistValue({ sublistId: 'item', fieldId: 'item', line }) || '');
+      if (itemId !== String(row.itemId)) continue;
+      itemMatches.push(line);
+      const lineUniqueKey = String(receipt.getSublistValue({ sublistId: 'item', fieldId: 'lineuniquekey', line }) || '');
+      const orderLine = String(receipt.getSublistValue({ sublistId: 'item', fieldId: 'orderline', line }) || '');
+      if (
+        (row.lineUniqueKey && lineUniqueKey === String(row.lineUniqueKey)) ||
+        orderLineCandidates.indexOf(orderLine) >= 0
+      ) {
+        return line;
+      }
+    }
+    return itemMatches.length === 1 ? itemMatches[0] : -1;
+  }
+
+  function setCurrentSublistValue(receipt, fieldId, value) {
+    const sourceDependentField = fieldId === 'quantity' || fieldId === 'location';
+    receipt.setCurrentSublistValue({
+      sublistId: 'item',
+      fieldId,
+      value,
+      ignoreFieldChange: !sourceDependentField,
+      forceSyncSourcing: sourceDependentField,
     });
   }
 
@@ -162,6 +258,41 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
     rec.setValue({ fieldId, value, ignoreFieldChange: true });
   }
 
+  function setLcmSourceKey(receipt, sourceKey) {
+    const fieldId = config.TRANSACTION_FIELDS.itemReceipt.sourceKey;
+    try {
+      setValue(receipt, fieldId, sourceKey);
+    } catch (error) {
+      // The hidden form control below is the final create-time fallback.
+    }
+    setNativeFieldControls(fieldId, sourceKey);
+  }
+
+  function setLcmManagementValue(receipt, lcmId) {
+    const fieldId = config.TRANSACTION_FIELDS.itemReceipt.lcmManagement;
+    try {
+      setValue(receipt, fieldId, String(lcmId));
+    } catch (error) {
+      // The hidden form control below is the final create-time fallback.
+    }
+    setNativeFieldControls(fieldId, String(lcmId));
+  }
+
+  function setNativeFieldControls(fieldId, value) {
+    try {
+      document.querySelectorAll(`input[name="${fieldId}"]`).forEach((input) => {
+        input.value = value;
+        input.disabled = false;
+      });
+      document.querySelectorAll(`input[id^="hddn_${fieldId}_"], input[name="${fieldId}_send"]`).forEach((input) => {
+        input.value = value;
+        input.disabled = false;
+      });
+    } catch (error) {
+      // The server-side marker/link validation remains authoritative.
+    }
+  }
+
   function setTextOrValue(rec, fieldId, text, value) {
     try {
       rec.setText({ fieldId, text, ignoreFieldChange: true });
@@ -200,5 +331,5 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
     }
   }
 
-  return { pageInit, fieldChanged };
+  return { pageInit, fieldChanged, saveRecord };
 });

@@ -2,7 +2,16 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/error', 'N/record', 'N/runtime', './lcm_po_selection_config', './lcm_shipment_status_lib'], (error, record, runtime, config, shipmentStatus) => {
+define(
+  [
+    'N/error',
+    'N/record',
+    'N/runtime',
+    './lcm_po_selection_config',
+    './lcm_shipment_status_lib',
+    './lcm_po_selection_lib',
+  ],
+  (error, record, runtime, config, shipmentStatus, selectionLib) => {
   const { FIELDS } = config;
 
   function beforeSubmit(context) {
@@ -108,9 +117,14 @@ define(['N/error', 'N/record', 'N/runtime', './lcm_po_selection_config', './lcm_
     if (!context.oldRecord || !context.newRecord.id) return;
 
     const persisted = loadPersistedItemForXedit(context, context.newRecord) || context.oldRecord;
-    if (!getValue(persisted, f.itemReceipt)) return;
+    const hasItemReceipt = Boolean(getValue(persisted, f.itemReceipt));
+    const parentId = getValue(persisted, f.parent);
+    const hasCreatedAccounting = !hasItemReceipt && parentId && selectionLib.hasCreatedAccountingRows(parentId);
+    if (!hasItemReceipt && !hasCreatedAccounting) return;
 
-    const protectedFields = [f.purchaseOrder, f.item, f.poLineKey, f.quantityReceipt, f.trackItem, f.itemReceipt];
+    const protectedFields = hasItemReceipt
+      ? [f.purchaseOrder, f.item, f.poLineKey, f.quantityReceipt, f.trackItem, f.itemReceipt]
+      : [f.trackItem];
     const changed = protectedFields.some((fieldId) => {
       if (isXedit(context)) return Boolean(changedFields[fieldId]);
       return normalizeValue(getValue(context.newRecord, fieldId)) !== normalizeValue(getValue(context.oldRecord, fieldId));
@@ -119,7 +133,9 @@ define(['N/error', 'N/record', 'N/runtime', './lcm_po_selection_config', './lcm_
 
     throw error.create({
       name: 'LCM_ITEM_RECEIPT_LOCKED',
-      message: 'This LCM Item is linked to an Item Receipt and its PO, item, receipt quantity, tracking, and Item Receipt reference cannot be changed.',
+      message: hasItemReceipt
+        ? 'This LCM Item is linked to an Item Receipt and its PO, item, receipt quantity, tracking, and Item Receipt reference cannot be changed.'
+        : 'This LCM Item belongs to LCM accounting that has already been created. Track Item cannot be changed because it controls landed-cost distribution.',
       notifyOff: false,
     });
   }

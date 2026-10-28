@@ -65,11 +65,25 @@ define(
       FIELDS.lcmItems.totalValue,
       FIELDS.lcmItems.itemReceipt,
     ]);
-    if (hasCreatedItemReceipts(context)) {
-      disableSublistFields(context.form, SUBLISTS.lcmItems, [
-        FIELDS.lcmItems.quantityReceipt,
-        FIELDS.lcmItems.trackItem,
-      ]);
+    const hasItemReceipts = hasCreatedItemReceipts(context);
+    const hasAccountingRows = hasCreatedAccountingRows(context);
+    const accountingOrReceiptCreated = hasAccountingRows || hasItemReceipts;
+    if (hasItemReceipts) {
+      disableSublistFields(context.form, SUBLISTS.lcmItems, [FIELDS.lcmItems.quantityReceipt]);
+    }
+    if (accountingOrReceiptCreated) {
+      disableSublistFields(context.form, SUBLISTS.lcmItems, [FIELDS.lcmItems.trackItem]);
+    } else if (
+      context.type === context.UserEventType.CREATE ||
+      context.type === context.UserEventType.COPY ||
+      context.type === context.UserEventType.EDIT
+    ) {
+      updateSublistFieldDisplay(
+        context.form,
+        SUBLISTS.lcmItems,
+        [FIELDS.lcmItems.trackItem],
+        serverWidget.FieldDisplayType.ENTRY
+      );
     }
     disableSublistFields(context.form, SUBLISTS.lcmLandedCosts, [
       FIELDS.lcmLandedCosts.allocationMethod,
@@ -109,11 +123,6 @@ define(
         id: 'custpage_lcm_recalculate_landed_cost',
         label: 'Recalculate Landed Cost',
         functionName: 'openLcmAllocationRecalculation()',
-      });
-      context.form.addButton({
-        id: 'custpage_lcm_create_item_receipt',
-        label: 'Create Item Receipt',
-        functionName: 'openLcmItemReceiptPreview()',
       });
     }
   }
@@ -397,6 +406,19 @@ define(
     } catch (error) {
       log.audit({
         title: 'LCM Item Receipt lock check failed',
+        details: error.message || error,
+      });
+      return false;
+    }
+  }
+
+  function hasCreatedAccountingRows(context) {
+    if (!context.newRecord.id) return false;
+    try {
+      return lib.hasCreatedAccountingRows(context.newRecord.id);
+    } catch (error) {
+      log.audit({
+        title: 'LCM accounting lock check failed',
         details: error.message || error,
       });
       return false;

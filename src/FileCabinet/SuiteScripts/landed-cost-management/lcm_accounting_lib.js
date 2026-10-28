@@ -800,30 +800,84 @@ define(
     }
   }
 
-  function applySelectedLcmToItemReceipt(receipt, parentId) {
+  function applySelectedLcmToItemReceipt(receipt, parentId, options) {
     const purchaseOrderId = normalizeValue(getRecordValue(receipt, 'createdfrom')).trim();
     if (!purchaseOrderId) throw new Error('The Item Receipt must be created from a Purchase Order.');
 
     // This is the authoritative server-side handoff from legacy Import LC Master data to LCM.
     // The client performs the same clear for immediate UX, but this protects API/import saves.
     loadPurchaseOrderReceiptContext(purchaseOrderId);
+    log.audit({ title: `LCM ${parentId} IR landed cost as submitted`, details: JSON.stringify(describeLandedCostFields(receipt)) });
     clearLegacyItemReceiptLandedCostData(receipt);
+
+    const receiptRows = fetchLcmReceiptItems(parentId).filter(
+      (row) => String(row.purchaseOrderId) === String(purchaseOrderId)
+    );
+    if (!receiptRows.length) {
+      throw new Error(`LCM ${parentId} has no positive Quantity Receipt rows for this Purchase Order.`);
+    }
+    // ponytail: temporary diagnostics for "total inventory detail quantity" on create; remove once fixed.
+    log.audit({ title: `LCM ${parentId} IR lines as submitted`, details: JSON.stringify(describeReceiptLines(receipt)) });
+    const receivedLines = configureItemReceiptLines(
+      receipt,
+      { purchaseOrderId, purchaseOrderText: getRecordText(receipt, 'createdfrom'), rows: receiptRows },
+      { allowMissingLocation: false }
+    );
+    log.audit({ title: `LCM ${parentId} IR lines after LCM plan`, details: JSON.stringify(describeReceiptLines(receipt)) });
+    synchronizeItemReceiptInventoryDetails(receipt, receivedLines);
+    log.audit({ title: `LCM ${parentId} IR lines after detail sync`, details: JSON.stringify(describeReceiptLines(receipt)) });
 
     const data = buildItemReceiptLinkData('', parentId, {
       receipt,
-      requireUnassigned: true,
+      // A native create form may already contain client-prefilled landed costs. They are
+      // cleared for the first save and reapplied afterSubmit, so do not reject them here.
+      requireUnassigned: !(options && options.deferLandedCosts),
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
 
-    applyItemReceiptLandedCosts(receipt, data.group);
+    if (options && options.deferLandedCosts) {
+      clearItemReceiptLandedCostsForCreate(receipt, data.group);
+    } else {
+      applyItemReceiptLandedCosts(receipt, data.group);
+    }
     setRequiredItemReceiptLcmManagement(receipt, parentId, data.purchaseOrderText);
     setRequiredItemReceiptSourceKey(receipt, data.sourceKey, data.purchaseOrderText);
     setOptionalTransactionLcNumber(receipt, data.group.lcNumber);
     appendItemReceiptMemo(receipt, parentId, data.purchaseOrderText);
+    log.audit({
+      title: `LCM ${parentId} IR landed cost ${options && options.deferLandedCosts ? 'deferred' : 'after apply'}`,
+      details: JSON.stringify(describeLandedCostFields(receipt)),
+    });
     return data;
   }
 
+  function clearItemReceiptLandedCostsForCreate(receipt, group) {
+    (group.landedCosts || [])
+      .filter((entry) => (entry.amount || 0) !== 0)
+      .forEach((entry) => {
+        getTransactionLandedCostFieldIds(receipt, 'amount', entry).forEach((fieldId) => {
+          try {
+            receipt.setValue({ fieldId, value: 0 });
+          } catch (error) {
+            // The afterSubmit step will apply the authoritative amount on the saved receipt.
+          }
+        });
+        getTransactionLandedCostFieldIds(receipt, 'sourcetran', entry).forEach((fieldId) => {
+          try {
+            receipt.setValue({ fieldId, value: '' });
+          } catch (error) {
+            // Optional source-transaction fields vary by account form.
+          }
+        });
+        setItemReceiptLandedCostSourceManual(receipt, entry);
+      });
+  }
+
   function clearLegacyItemReceiptLandedCostData(receipt) {
+    // The browser prefill already clears legacy data and submits a blank reference. Blanking every
+    // landed-cost source/category again on the server leaves unused categories without a source,
+    // which NetSuite rejects with "An unexpected error has occurred".
+    if (!normalizeValue(getRecordValue(receipt, 'custbody_ir_lc_master_ref')).trim()) return;
     try {
       receipt.setValue({ fieldId: 'custbody_ir_lc_master_ref', value: '' });
     } catch (error) {
@@ -848,7 +902,7 @@ define(
       });
   }
 
-  function validateManagedItemReceipt(receipt, oldRecord, eventType) {
+  function validateManagedItemReceipt(receipt, oldRecord, eventType, options) {
     const current = getItemReceiptLinkState(receipt);
     const previous = oldRecord ? getItemReceiptLinkState(oldRecord) : { parentId: '', sourceKey: '', poId: '' };
 
@@ -899,6 +953,7 @@ define(
     const data = buildItemReceiptLinkData(receipt.id || '', parentId, {
       receipt,
       requireUnassigned: false,
+      skipLandedCostValidation: Boolean(options && options.skipLandedCostValidation),
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
     return { managed: true, parentId, purchaseOrderId };
@@ -1480,6 +1535,25 @@ define(
 
   function fetchLcmReceiptItems(parentId) {
     return fetchLcmItemRows(parentId).filter((row) => row.quantity !== null && row.quantity > 0);
+  }
+
+  function buildItemReceiptPrefillPlan(rows, purchaseOrderId, poLinesByKey) {
+    return (rows || [])
+      .filter((row) => String(row.purchaseOrderId) === String(purchaseOrderId) && row.quantity !== null && row.quantity > 0)
+      .map((row) => {
+        const plan = {
+          id: String(row.id),
+          itemId: String(row.itemId),
+          itemText: row.itemText || row.itemId,
+          poLineKey: row.poLineKey || '',
+          lineUniqueKey: extractPoLineUniqueKey(purchaseOrderId, row.poLineKey),
+          quantity: row.quantity,
+          receivingLocation: row.receivingLocation || '',
+        };
+        const sourceLine = resolvePurchaseOrderLine(row, purchaseOrderId, poLinesByKey || {});
+        if (sourceLine) plan.orderLineCandidates = sourceLine.orderLineCandidates;
+        return plan;
+      });
   }
 
   function validateRow(row, mode) {
@@ -2860,6 +2934,7 @@ define(
     result.allocationMethodText = methods[0] || 'Value';
 
     const baseByPoAndCategory = {};
+    const billCategoryKeys = {};
     (costRows || []).forEach((row) => {
       if (!row.costCategory && !row.costCategoryText) {
         result.errors.push(`Created Landed Cost row ${row.id} has no Cost Category for Item Receipt allocation.`);
@@ -2891,7 +2966,12 @@ define(
           };
         }
         const category = baseByPoAndCategory[poId][categoryKey];
-        if (row.createdTransactionId) category.billIds[String(row.createdTransactionId)] = true;
+        if (row.createdTransactionId) {
+          const billId = String(row.createdTransactionId);
+          category.billIds[billId] = true;
+          if (!billCategoryKeys[billId]) billCategoryKeys[billId] = {};
+          billCategoryKeys[billId][categoryKey] = true;
+        }
         category.baseAmount += baseCostAmount * (entry.weight / totalWeight);
         category.exchangeRates[String(entry.item.exchangeRate || 1)] = true;
       });
@@ -2915,13 +2995,18 @@ define(
         const poExchangeRate = toNumber(exchangeRates[0]) || 1;
         const receiptAmount = roundCurrency(category.baseAmount / poExchangeRate);
         const billIds = Object.keys(category.billIds);
+        const sourceBillId = billIds.length === 1 &&
+          Object.keys(billCategoryKeys[billIds[0]] || {}).length === 1
+          ? billIds[0]
+          : '';
         landedCosts.push({
           costCategory: category.costCategory,
           costCategoryText: category.costCategoryText,
           baseAmount: roundCurrency(category.baseAmount),
           amount: receiptAmount,
           // Set only when the whole category comes from one Vendor Bill; see applyItemReceiptLandedCosts.
-          sourceBillId: billIds.length === 1 ? billIds[0] : '',
+          // A shared Vendor Bill cannot be an Other Transaction source for only one of its categories.
+          sourceBillId,
         });
         baseAmount += category.baseAmount;
       });
@@ -2967,13 +3052,23 @@ define(
     const receiptLineCount = getLineCount(receipt, 'item');
     const usedReceiptLines = {};
 
-    for (let line = 0; line < receiptLineCount; line += 1) {
-      receipt.setSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line, value: false });
-    }
+    // Write a line field only when it differs from the plan. Re-writing a correct submitted value
+    // (especially toggling itemreceive) makes NetSuite rebuild the line's Inventory Detail from the
+    // transformed PO quantity, which fails save with "The total inventory detail quantity must be N".
+    const setLineValueIfChanged = (line, fieldId, value) => {
+      const current = getSublistValue(receipt, 'item', fieldId, line);
+      const same =
+        fieldId === 'itemreceive'
+          ? isChecked(current) === value
+          : fieldId === 'quantity'
+          ? toNumber(current) !== null && Math.abs(toNumber(current) - value) <= 0.000001
+          : normalizeValue(current).trim() === normalizeValue(value).trim();
+      if (!same) receipt.setSublistValue({ sublistId: 'item', fieldId, line, value });
+    };
 
-    return (group.rows || []).map((row) => {
+    const planned = (group.rows || []).map((row) => {
       const sourceLineKey = extractPoLineUniqueKey(group.purchaseOrderId, row.poLineKey);
-      const sourceLine = sourceLineKey ? poLinesByKey[sourceLineKey] : null;
+      const sourceLine = resolvePurchaseOrderLine(row, group.purchaseOrderId, poLinesByKey);
       if (!sourceLine) {
         throw new Error(
           `LCM Item ${row.id} cannot be matched to a current line on PO ${group.purchaseOrderText}. Its PO Line Key is "${row.poLineKey || '(blank)'}".`
@@ -2989,17 +3084,23 @@ define(
         throw new Error(`More than one LCM Item row resolves to Item Receipt line ${receiptLine + 1} for PO ${group.purchaseOrderText}.`);
       }
       usedReceiptLines[receiptLine] = true;
-      receipt.setSublistValue({ sublistId: 'item', fieldId: 'itemreceive', line: receiptLine, value: true });
+      return { row, receiptLine };
+    });
+
+    for (let line = 0; line < receiptLineCount; line += 1) {
+      if (!usedReceiptLines[line]) setLineValueIfChanged(line, 'itemreceive', false);
+    }
+
+    return planned.map(({ row, receiptLine }) => {
+      setLineValueIfChanged(receiptLine, 'itemreceive', true);
       const receivingLocation = normalizeValue(row.receivingLocation).trim();
       if (!receivingLocation && !allowMissingLocation) {
         throw new Error(
           `LCM Item ${row.id} requires a Receiving Location. Fill Receiving Location on the LCM Items sublist before creating the Item Receipt.`
         );
       }
-      if (receivingLocation) {
-        receipt.setSublistValue({ sublistId: 'item', fieldId: 'location', line: receiptLine, value: receivingLocation });
-      }
-      receipt.setSublistValue({ sublistId: 'item', fieldId: 'quantity', line: receiptLine, value: row.quantity });
+      if (receivingLocation) setLineValueIfChanged(receiptLine, 'location', receivingLocation);
+      setLineValueIfChanged(receiptLine, 'quantity', row.quantity);
 
       const appliedQuantity = toNumber(getSublistValue(receipt, 'item', 'quantity', receiptLine));
       const appliedLocation = normalizeValue(getSublistValue(receipt, 'item', 'location', receiptLine)).trim();
@@ -3609,6 +3710,18 @@ define(
     return key.indexOf('line:') === 0 ? '' : key;
   }
 
+  function resolvePurchaseOrderLine(row, purchaseOrderId, poLinesByKey) {
+    const sourceLineKey = extractPoLineUniqueKey(purchaseOrderId, row.poLineKey);
+    if (sourceLineKey && poLinesByKey[sourceLineKey]) return poLinesByKey[sourceLineKey];
+
+    const itemId = normalizeValue(row.itemId).trim();
+    if (!itemId) return null;
+    const matches = Object.keys(poLinesByKey)
+      .map((key) => poLinesByKey[key])
+      .filter((line) => normalizeValue(line.itemId).trim() === itemId);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   function findTransformedItemReceiptLine(receipt, sourceLine) {
     const candidates = sourceLine.orderLineCandidates || [];
     const count = getLineCount(receipt, 'item');
@@ -3618,6 +3731,59 @@ define(
       if (candidates.indexOf(orderLine) >= 0 || (lineUniqueKey && lineUniqueKey === sourceLine.lineUniqueKey)) return line;
     }
     return -1;
+  }
+
+  function describeLandedCostFields(receipt) {
+    const values = { custbody_ir_lc_master_ref: getRecordValue(receipt, 'custbody_ir_lc_master_ref') };
+    let fields = [];
+    try {
+      fields = receipt.getFields() || [];
+    } catch (error) {
+      fields = [];
+    }
+    fields
+      .filter((fieldId) => /^landedcost/i.test(String(fieldId)))
+      .forEach((fieldId) => {
+        const value = getRecordValue(receipt, fieldId);
+        if (value !== '' && value !== null && value !== undefined && value !== 0) values[fieldId] = value;
+      });
+    return values;
+  }
+
+  function describeReceiptLines(receipt) {
+    const lines = [];
+    for (let line = 0; line < getLineCount(receipt, 'item'); line += 1) {
+      const detail = getSublistSubrecord(receipt, 'item', 'inventorydetail', line);
+      const assignments = [];
+      for (let a = 0; detail && a < getLineCount(detail, 'inventoryassignment'); a += 1) {
+        assignments.push(getSublistValue(detail, 'inventoryassignment', 'quantity', a));
+      }
+      lines.push({
+        line,
+        item: getSublistValue(receipt, 'item', 'item', line),
+        receive: getSublistValue(receipt, 'item', 'itemreceive', line),
+        quantity: getSublistValue(receipt, 'item', 'quantity', line),
+        location: getSublistValue(receipt, 'item', 'location', line),
+        detailQuantity: detail ? getRecordValue(detail, 'quantity') : null,
+        detail: detail ? assignments : null,
+      });
+    }
+    return lines;
+  }
+
+  function synchronizeItemReceiptInventoryDetails(receipt, receivedLines) {
+    (receivedLines || []).forEach((entry) => {
+      const detail = getSublistSubrecord(receipt, 'item', 'inventorydetail', entry.receiptLine);
+      if (!detail || getLineCount(detail, 'inventoryassignment') !== 1) return;
+      // Leave a correct assignment untouched; see configureItemReceiptLines.
+      if (toNumber(getSublistValue(detail, 'inventoryassignment', 'quantity', 0)) === entry.row.quantity) return;
+      detail.setSublistValue({
+        sublistId: 'inventoryassignment',
+        fieldId: 'quantity',
+        line: 0,
+        value: entry.row.quantity,
+      });
+    });
   }
 
   function buildItemReceiptSourceKey(parentId, purchaseOrderId) {
@@ -3781,7 +3947,7 @@ define(
     const errors = [];
     if (!requestedParentId) errors.push('Landed Cost Management record is required.');
     if (!purchaseOrderId) errors.push('Purchase Order is required.');
-    if (errors.length) return { ok: false, lcmId: requestedParentId, errors, costs: [] };
+    if (errors.length) return { ok: false, lcmId: requestedParentId, errors, costs: [], receiptItems: [] };
 
     try {
       // Never trust vendor/subsidiary values supplied by the browser. Re-read the PO so the
@@ -3803,6 +3969,7 @@ define(
           purchaseOrderText: purchaseOrderContext.purchaseOrderText,
           errors: allocation.errors,
           costs: [],
+          receiptItems: [],
         };
       }
 
@@ -3815,6 +3982,7 @@ define(
           purchaseOrderText: purchaseOrderContext.purchaseOrderText,
           errors: [`No landed-cost allocation was calculated for ${purchaseOrderContext.purchaseOrderText}.`],
           costs: [],
+          receiptItems: [],
         };
       }
 
@@ -3825,6 +3993,11 @@ define(
         purchaseOrderText: purchaseOrderContext.purchaseOrderText,
         lcNumber: source.lcNumber || '',
         allocationMethodText: allocation.allocationMethodText,
+        receiptItems: buildItemReceiptPrefillPlan(
+          source.items,
+          purchaseOrderId,
+          loadPurchaseOrderLineIndex(purchaseOrderId)
+        ),
         costs: poAllocation.landedCosts.map((entry) => ({
           costCategory: entry.costCategory || '',
           costCategoryText: entry.costCategoryText || entry.costCategory || '',
@@ -3841,6 +4014,7 @@ define(
         purchaseOrderId,
         errors: error.validationErrors || [error.message || String(error)],
         costs: [],
+        receiptItems: [],
       };
     }
   }
@@ -3910,7 +4084,7 @@ define(
       lcNumber: source.lcNumber || '',
     };
 
-    if (!(options && options.requireUnassigned)) {
+    if (!(options && options.requireUnassigned) && !(options && options.skipLandedCostValidation)) {
       errors.push(...validateItemReceiptLandedCostPlan(context.receipt, group));
     }
     return {
@@ -3931,7 +4105,7 @@ define(
     const expectedByReceiptLine = {};
     (rows || []).forEach((row) => {
       const sourceLineKey = extractPoLineUniqueKey(purchaseOrderId, row.poLineKey);
-      const sourceLine = sourceLineKey ? poLinesByKey[sourceLineKey] : null;
+      const sourceLine = resolvePurchaseOrderLine(row, purchaseOrderId, poLinesByKey);
       if (!sourceLine) {
         errors.push(`LCM Item ${row.id} cannot be matched to PO line ${row.poLineKey || '(blank)'}.`);
         return;
@@ -3963,6 +4137,8 @@ define(
           errors.push(`Item Receipt line ${receiptLine + 1} location must match LCM Item ${row.receivingLocationText || row.receivingLocation}.`);
         }
       }
+      const inventoryDetailError = validateItemReceiptInventoryDetailQuantity(receipt, receiptLine, row.quantity, row.id);
+      if (inventoryDetailError) errors.push(inventoryDetailError);
     });
 
     const lineCount = getLineCount(receipt, 'item');
@@ -3972,6 +4148,24 @@ define(
       }
     }
     return errors;
+  }
+
+  function validateItemReceiptInventoryDetailQuantity(receipt, receiptLine, expectedQuantity, lcmItemId) {
+    if (!isChecked(getSublistValue(receipt, 'item', 'inventorydetailreq', receiptLine))) return '';
+    const detail = getSublistSubrecord(receipt, 'item', 'inventorydetail', receiptLine);
+    if (!detail) return `Item Receipt line ${receiptLine + 1} Inventory Detail is required for LCM Item ${lcmItemId}.`;
+
+    const assignmentCount = getLineCount(detail, 'inventoryassignment');
+    if (!assignmentCount) return `Item Receipt line ${receiptLine + 1} Inventory Detail needs an assignment for LCM Item ${lcmItemId}.`;
+
+    let total = 0;
+    for (let line = 0; line < assignmentCount; line += 1) {
+      total += toNumber(getSublistValue(detail, 'inventoryassignment', 'quantity', line)) || 0;
+    }
+    if (Math.abs(total - expectedQuantity) > 0.000001) {
+      return `Item Receipt line ${receiptLine + 1} Inventory Detail total must equal LCM Item quantity ${expectedQuantity}; current total is ${total}.`;
+    }
+    return '';
   }
 
   function validateItemReceiptLandedCostPlan(receipt, group) {
@@ -4111,6 +4305,7 @@ define(
     const values = getVendorBillLandedCostMethodValues(methodText);
     for (let index = 0; index < fieldIds.length; index += 1) {
       const fieldId = fieldIds[index];
+      if (normalizeChoice(getRecordText(receipt, fieldId) || getRecordValue(receipt, fieldId)) === normalizeChoice(methodText)) return true;
       try {
         receipt.setText({ fieldId, text: methodText });
       } catch (textError) {
@@ -4134,6 +4329,7 @@ define(
     const values = ['MANUAL', 'Manual', 'manual'];
     for (let fieldIndex = 0; fieldIndex < fieldIds.length; fieldIndex += 1) {
       const fieldId = fieldIds[fieldIndex];
+      if (normalizeChoice(getRecordText(receipt, fieldId) || getRecordValue(receipt, fieldId)) === 'manual') return true;
       try {
         receipt.setText({ fieldId, text: 'Manual' });
       } catch (textError) {
@@ -4162,6 +4358,11 @@ define(
     const sourceFields = getTransactionLandedCostFieldIds(receipt, 'source', costCategory);
     const tranFields = getTransactionLandedCostFieldIds(receipt, 'sourcetran', costCategory);
     const bill = normalizeValue(billId).trim();
+    const alreadyLinked = sourceFields.some((sourceField, index) =>
+      isOtherTransactionSource(getRecordText(receipt, sourceField) || getRecordValue(receipt, sourceField)) &&
+      tranFields[index] && normalizeValue(getRecordValue(receipt, tranFields[index])).trim() === bill
+    );
+    if (alreadyLinked) return true;
     for (let fieldIndex = 0; fieldIndex < sourceFields.length; fieldIndex += 1) {
       const sourceField = sourceFields[fieldIndex];
       try {
@@ -4192,6 +4393,11 @@ define(
   function setItemReceiptLandedCostAmount(receipt, costCategory, amount) {
     const expectedAmount = roundCurrency(amount);
     const fieldIds = getTransactionLandedCostFieldIds(receipt, 'amount', costCategory);
+    const matches = (fieldId) => {
+      const current = toNumber(getRecordValue(receipt, fieldId));
+      return current !== null && Math.abs(current - expectedAmount) < 0.005;
+    };
+    if (fieldIds.some(matches)) return true;
     for (let fieldIndex = 0; fieldIndex < fieldIds.length; fieldIndex += 1) {
       const fieldId = fieldIds[fieldIndex];
       try {
@@ -4298,8 +4504,23 @@ define(
   }
 
   function finalizeSelectedLcmItemReceipt(itemReceiptId, parentId) {
-    const data = buildItemReceiptLinkData(itemReceiptId, parentId, { requireUnassigned: false });
+    let data = buildItemReceiptLinkData(itemReceiptId, parentId, {
+      requireUnassigned: false,
+      skipLandedCostValidation: true,
+    });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
+
+    const landedCostErrors = validateItemReceiptLandedCostPlan(data.receipt, data.group);
+    if (landedCostErrors.length) {
+      applyItemReceiptLandedCosts(data.receipt, data.group);
+      try {
+        data.receipt.save({ enableSourcing: true, ignoreMandatoryFields: false });
+      } catch (error) {
+        throw new Error(`Item Receipt ${itemReceiptId} could not apply LCM landed cost after creation: ${error.message || error}`);
+      }
+      data = buildItemReceiptLinkData(itemReceiptId, parentId, { requireUnassigned: false });
+      if (data.errors.length) throw new Error(data.errors.join('\n'));
+    }
 
     const receiptId = String(itemReceiptId);
     const rowsToLink = data.lcmItems.filter(
@@ -4526,10 +4747,12 @@ define(
     buildPreview,
     buildAllocationPreview,
     buildItemReceiptPreview,
+    buildReceiptLandedCostAllocations,
     createTransactions,
     createItemReceipts,
     attachLcmToItemReceipt,
     getItemReceiptLcmPrefill,
+    buildItemReceiptPrefillPlan,
     uniqueItemReceiptMatches,
     applySelectedLcmToItemReceipt,
     finalizeSelectedLcmItemReceipt,

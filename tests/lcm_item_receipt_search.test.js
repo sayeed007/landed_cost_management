@@ -39,3 +39,138 @@ test('item receipt search results are unique by transaction id', () => {
     ])
   );
 });
+
+test('item receipt prefill exposes the selected PO quantity from LCM Items', () => {
+  const accounting = loadAccountingLibrary();
+  assert.equal(
+    JSON.stringify(
+    accounting.buildItemReceiptPrefillPlan([
+      { id: '87', purchaseOrderId: '16718', itemId: '10', itemText: 'RM-01', poLineKey: '16718:501', quantity: 5 },
+      { id: '88', purchaseOrderId: '16718', itemId: '11', itemText: 'RM-02', poLineKey: '16718:502', quantity: 10 },
+      { id: '89', purchaseOrderId: '16719', itemId: '12', itemText: 'RM-03', poLineKey: '16719:601', quantity: 20 },
+    ],
+    '16718')
+    ),
+    JSON.stringify([
+      { id: '87', itemId: '10', itemText: 'RM-01', poLineKey: '16718:501', lineUniqueKey: '501', quantity: 5, receivingLocation: '' },
+      { id: '88', itemId: '11', itemText: 'RM-02', poLineKey: '16718:502', lineUniqueKey: '502', quantity: 10, receivingLocation: '' },
+    ])
+  );
+});
+
+test('item receipt prefill resolves legacy LCM rows by a unique PO item', () => {
+  const accounting = loadAccountingLibrary();
+  assert.equal(
+    JSON.stringify(accounting.buildItemReceiptPrefillPlan(
+      [{ id: '123', purchaseOrderId: '16718', itemId: '10', itemText: 'RM-01', poLineKey: '', quantity: 5 }],
+      '16718',
+      {
+        '501': { lineUniqueKey: '501', itemId: '10', orderLineCandidates: ['1', '501'] },
+      }
+    )),
+    JSON.stringify([{
+      id: '123',
+      itemId: '10',
+      itemText: 'RM-01',
+      poLineKey: '',
+      lineUniqueKey: '',
+      quantity: 5,
+      receivingLocation: '',
+      orderLineCandidates: ['1', '501'],
+    }])
+  );
+});
+
+test('item receipt prefill exposes transformed order-line candidates', () => {
+  const accounting = loadAccountingLibrary();
+  assert.equal(
+    JSON.stringify(accounting.buildItemReceiptPrefillPlan(
+      [{ id: '124', purchaseOrderId: '16718', itemId: '11', itemText: 'RM-02', poLineKey: '16718:502', quantity: 10 }],
+      '16718',
+      {
+        '502': { lineUniqueKey: '502', itemId: '11', orderLineCandidates: ['2', '502'] },
+      }
+    )),
+    JSON.stringify([{
+      id: '124',
+      itemId: '11',
+      itemText: 'RM-02',
+      poLineKey: '16718:502',
+      lineUniqueKey: '502',
+      quantity: 10,
+      receivingLocation: '',
+      orderLineCandidates: ['2', '502'],
+    }])
+  );
+});
+
+test('item receipt uses Manual for a category-specific amount from a multi-category Vendor Bill', () => {
+  const accounting = loadAccountingLibrary();
+  const allocation = accounting.buildReceiptLandedCostAllocations(
+    [{
+      id: '87',
+      purchaseOrderId: '16842',
+      itemId: '207',
+      trackItem: true,
+      quantity: 5,
+      poRate: 30,
+      exchangeRate: 1,
+    }],
+    [
+      {
+        id: '101',
+        costCategory: '7',
+        costCategoryText: 'LC Opening Charge',
+        amount: 3000,
+        exchangeRate: 1,
+        allocationMethodText: 'Value',
+        createdTransactionId: '17084',
+      },
+      {
+        id: '102',
+        costCategory: '20',
+        costCategoryText: 'LC Advanced Income Tax',
+        amount: 2000,
+        exchangeRate: 1,
+        allocationMethodText: 'Value',
+        createdTransactionId: '17084',
+      },
+    ]
+  );
+
+  assert.equal(allocation.errors.length, 0);
+  assert.equal(
+    JSON.stringify(allocation.byPurchaseOrder['16842'].landedCosts.map((entry) => ({
+      category: entry.costCategory,
+      sourceBillId: entry.sourceBillId,
+      linkBillId: entry.linkBillId,
+    }))),
+    JSON.stringify([
+      { category: '7', sourceBillId: '', linkBillId: '' },
+      { category: '20', sourceBillId: '', linkBillId: '' },
+    ])
+  );
+
+  const singleCategory = accounting.buildReceiptLandedCostAllocations(
+    [{
+      id: '87',
+      purchaseOrderId: '16842',
+      itemId: '207',
+      trackItem: true,
+      quantity: 5,
+      poRate: 30,
+      exchangeRate: 1,
+    }],
+    [{
+      id: '101',
+      costCategory: '7',
+      costCategoryText: 'LC Opening Charge',
+      amount: 3000,
+      exchangeRate: 1,
+      allocationMethodText: 'Value',
+      createdTransactionId: '17084',
+    }]
+  );
+  assert.equal(singleCategory.byPurchaseOrder['16842'].landedCosts[0].sourceBillId, '17084');
+  assert.equal(singleCategory.byPurchaseOrder['16842'].landedCosts[0].linkBillId, '17084');
+});

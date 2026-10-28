@@ -182,7 +182,7 @@ Upload all files into the same File Cabinet folder so the relative module import
    - Script ID: `customscript_lcm_ir_cost_prefill_cs`
    - Deployment ID: `customdeploy_lcm_ir_cost_prefill_cs`
    - Deploy on `Item Receipt`.
-   - `fieldChanged`: calls the read-only `prefillLandedCosts` action when `custbody_lcm_ir_management` changes. It clears legacy Import LC Master costs and renders the server-validated LCM costs; it does not change Item Receipt item lines or inventory detail.
+   - `fieldChanged`: calls the read-only `prefillLandedCosts` action when `custbody_lcm_ir_management` changes. It clears legacy Import LC Master costs, applies the LCM quantities to matching Item Receipt lines, and on save synchronizes a single existing Inventory Detail assignment with that quantity; the User Event repeats the authoritative server-side correction.
 
 ## Behavior
 
@@ -254,13 +254,14 @@ On Recalculate Landed Cost:
 
 On Create Item Receipt:
 
+- The LCM View screen does not show a Create Item Receipt button; start from the native PO-created Item Receipt form through `Select Eligible LCM`.
 - Require every Bill-type Landed Cost row to be Created before receipt confirmation.
 - Transform one Item Receipt from each selected PO and receive only the positive-quantity LCM Items matched by PO Line Key.
 - Inspect each transformed receipt in the preview. The create Suitelet shows editable `Receiving Location`, `Lot/Serial Number`, and `Bin Number (Optional)` values per LCM Item, prefilled from the LCM and automatic defaults. Receiving Location is a location selector; active bins for that location are offered as a filtered selector, with an internal-ID text fallback when no bins are returned. Apply those submitted values before creating Inventory Detail. Nonserialized lot items default to Receipt Inventory Number `Shipment Number + Item`; required receiving bins preserve NetSuite's transformed-receipt location default, with `DEFAULTS.itemReceipt` as fallback, while a user-entered Bin overrides it. A required Inventory Status resolves the active standard NetSuite default when not sourced by the transformed record, then uses the optional `DEFAULTS.itemReceipt` location fallback only if account lookup cannot resolve it. Offer Autogenerate Numbers or Express Entry for serialized items (one serial per unit, user-confirmed) and reject items requiring Expiration Date because LCM cannot generate supplier expiry data.
 - Stamp each Item Receipt with `custbody_lcm_ir_source_key`, then link each LCM Item through `custrecord_lcmitems_item_receipt`.
 - Calculate the PO-specific landed-cost share in base currency from tracked items, convert it to the PO receipt currency, and write it as Manual landed cost by category. Do not source the Vendor Bill as Other Transaction when one Bill spans multiple Item Receipts; NetSuite permits that source on one receipt only.
 - Reject mixed effective allocation methods across the created Bill rows.
-- After a receipt is linked, reject direct LCM Item changes to PO, item, PO Line Key, Quantity Receipt, Track Item, or the Item Receipt reference; derived cost fields remain script-managed.
+- After LCM accounting is created, lock `Track Item` because it controls bill allocation. After a receipt is linked, reject direct LCM Item changes to PO, item, PO Line Key, Quantity Receipt, Track Item, or the Item Receipt reference; derived cost fields remain script-managed.
 - After all links are written, refresh item values, mark created Bill rows `Cost Allocated In GRN`, write GRN number(s), and refresh Shipment Status.
 
 On save:
@@ -300,6 +301,8 @@ If the child sublist is not editable through `currentRecord`, keep the User Even
 
 ## Standalone Item Receipt to LCM Linking
 
+For a concise handoff specification and acceptance checklist, see [`item_receipt_lcm_authoritative_receive_requirements.md`](item_receipt_lcm_authoritative_receive_requirements.md).
+
 Deploy these transaction field/Suitelet SDF objects with the LCM project:
 
 - `custbody_lcm_ir_management.xml`: visible Item Receipt body select to `customrecord_landed_cost_management`.
@@ -315,9 +318,9 @@ Files:
 
 The account accepts the standard `itemreceipt` record type in these two SDF script deployments. They are therefore kept in `src/Objects` and deployed repeatably with the project; the matching `docs/sdf/` templates are retained only as an account-portability reference. This is deployment metadata, not a runtime dependency.
 
-The Item Receipt User Event intentionally does not set `form.clientScriptModulePath`; the existing Item Receipt Bulk Receive scripts remain separate and unchanged. On PO Item Receipt create forms it renders `Create Item Receipt from LCM`. The picker accepts only an Import LCM with status `In Transit` or `Partially Received`, created Bill rows, positive item rows for the current PO, and no existing LCM/PO receipt link. POST repeats those checks before transforming the PO with LCM-controlled item quantities, locations, and landed costs.
+The Item Receipt User Event intentionally does not set `form.clientScriptModulePath`; the existing Item Receipt Bulk Receive scripts remain separate and unchanged. On PO Item Receipt create forms it renders two separate LCM actions. `Select Eligible LCM` opens the filtered picker and returns to the native Item Receipt for user Inventory Detail entry; `Create Item Receipt from LCM` opens the separate full Suitelet path. Both paths accept only an Import LCM with status `In Transit` or `Partially Received`, created Bill rows, positive item rows for the current PO, and no existing LCM/PO receipt link.
 
-On a normal saved-from-PO Item Receipt, the user may select `Landed Cost Management` directly. The dedicated client immediately calls `prefillLandedCosts`; selecting an LCM clears `custbody_ir_lc_master_ref` and legacy native values, then fills the native LCM method/category/source/Bill/manual fields. The User Event repeats this validation and application on save, so the client is only a UX accelerator. Exactly one Bill for a category is linked as `Other Transaction`; categories spanning multiple Bills use calculated Manual amounts.
+On a normal PO-created Item Receipt, the user clicks `Select Eligible LCM`. The picker revalidates the selected LCM, redirects back to the native transformed receipt with `custparam_lcm_id`, and the LCM prefill client/server validation applies the LCM Item `Quantity Receipt` and landed costs. The user enters Inventory Detail and saves the native receipt. The separate `Create Item Receipt from LCM` button remains the full Suitelet path with Receipt Details and server-side PO transform. A category is linked as `Other Transaction` only when exactly one Bill supplies it and that Bill contains no other LCM Cost Category; categories spanning multiple Bills or a shared multi-category Bill use calculated Manual amounts.
 
 The PO-side picker has its own client script and auto-submits when the LCM selector changes, removing the extra Review click. The visible submit button remains as a fallback.
 The same form then renders a table with `Item`, `Receiving Location`, `Lot/Serial Number`, and `Bin Number (Optional)` columns.
@@ -326,7 +329,7 @@ After linking, server validation locks the LCM-controlled Item Receipt plan and 
 
 ### 2026-10-27 correction checkpoint
 
-- The Item Receipt create form now has `Select Eligible LCM`; the selection POST is revalidated and redirects back to the original receipt with `custparam_lcm_id`, so the LCM field and native landed-cost values are applied in create mode.
+- The Item Receipt create form now exposes two independent actions: `Select Eligible LCM` returns to the native receipt for user Inventory Detail entry, while `Create Item Receipt from LCM` uses the full Suitelet Receipt Details path. The native selection route does not create a receipt until the user saves the native form.
 - `findGeneratedItemReceipt` must use a mainline transaction search and unique transaction IDs. Without this, a receipt with two item lines produces two search rows and triggers a false duplicate-source-key error during `afterSubmit`.
 - LCM number propagation is optional and account-safe: `custrecord_lcm_lc_number` is copied to `custbody_lc_number` where present.
 - Legacy Import LC Master synchronization is cumulative per cost category and always uses Manual source when multiple bill rows are represented on one Item Receipt.

@@ -15,8 +15,25 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
   function beforeLoad(context) {
     if (!context.form || !context.newRecord) return;
 
+    const requestedLcmId =
+      context.type === context.UserEventType.CREATE && context.request && context.request.parameters
+        ? String(context.request.parameters.custparam_lcm_id || '').trim()
+        : '';
+    if (requestedLcmId) {
+      setBodyFieldDefault(context.form, TRANSACTION_FIELDS.itemReceipt.lcmManagement, requestedLcmId);
+      // Keep the native create form writable. beforeSubmit reapplies and validates the LCM plan;
+      // disabling transformed Item Receipt controls here can corrupt NetSuite's submit payload.
+    }
+    disableBodyField(
+      context.form,
+      TRANSACTION_FIELDS.itemReceipt.lcmManagement,
+      requestedLcmId ? serverWidget.FieldDisplayType.READONLY : serverWidget.FieldDisplayType.DISABLED
+    );
+
     const state = accounting.getItemReceiptLinkState(context.newRecord);
-    if (state.parentId || state.sourceKey) {
+    // A create-time LCM selection is not a saved managed receipt yet. Do not lock the
+    // transformed PO lines before NetSuite accepts the native Item Receipt submission.
+    if ((state.parentId || state.sourceKey) && !requestedLcmId) {
       disableManagedFields(context.form);
       hideBulkReceiveButton(context.form);
       addStatus(context.form, 'This Item Receipt is controlled by Landed Cost Management. LCM-controlled changes are locked.');
@@ -28,7 +45,7 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
     if (!purchaseOrderId) return;
 
     if (!receiptId && context.type === context.UserEventType.CREATE) {
-      const link = url.resolveScript({
+      const createReceiptLink = url.resolveScript({
         scriptId: config.SCRIPTS.itemReceiptLcmSuitelet.scriptId,
         deploymentId: config.SCRIPTS.itemReceiptLcmSuitelet.deploymentId,
         params: { purchaseOrderId },
@@ -36,24 +53,24 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
       context.form.addButton({
         id: 'custpage_lcm_ir_create_receipt',
         label: 'Create Item Receipt from LCM',
-        functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(link)}')`,
+        functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(createReceiptLink)}')`,
+      });
+
+      const selectReceiptLink = url.resolveScript({
+        scriptId: config.SCRIPTS.itemReceiptLcmSuitelet.scriptId,
+        deploymentId: config.SCRIPTS.itemReceiptLcmSuitelet.deploymentId,
+        params: {
+          purchaseOrderId,
+          pickerMode: 'receiptField',
+          returnUrl: `/app/accounting/transactions/itemrcpt.nl?e=T&memdoc=0&whence=&transform=purchord&id=${encodeURIComponent(
+            purchaseOrderId
+          )}&targetsub=-1`,
+        },
       });
       context.form.addButton({
         id: 'custpage_lcm_ir_select_eligible_lcm',
         label: 'Select Eligible LCM',
-        functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(
-          url.resolveScript({
-            scriptId: config.SCRIPTS.itemReceiptLcmSuitelet.scriptId,
-            deploymentId: config.SCRIPTS.itemReceiptLcmSuitelet.deploymentId,
-            params: {
-              purchaseOrderId,
-              pickerMode: 'receiptField',
-              returnUrl: `/app/accounting/transactions/itemrcpt.nl?e=T&memdoc=0&whence=&transform=purchord&id=${encodeURIComponent(
-                purchaseOrderId
-              )}&targetsub=-1`,
-            },
-          })
-        )}')`,
+        functionName: `window.location.assign.bind(window.location, '${escapeJavaScript(selectReceiptLink)}')`,
       });
     }
   }
@@ -64,15 +81,29 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
       const previous = context.oldRecord
         ? accounting.getItemReceiptLinkState(context.oldRecord)
         : { parentId: '', sourceKey: '' };
-      if (current.parentId && !previous.parentId && !previous.sourceKey) {
-        accounting.applySelectedLcmToItemReceipt(context.newRecord, current.parentId);
+      const requestLcmId =
+        context.request && context.request.parameters
+          ? String(context.request.parameters.custparam_lcm_id || '').trim()
+          : '';
+      const selectedParentId = current.parentId || current.sourceParentId || requestLcmId;
+      const firstCreateLink =
+        String(context.type || '').toLowerCase() === String(context.UserEventType.CREATE || 'create').toLowerCase() &&
+        selectedParentId &&
+        !previous.parentId &&
+        !previous.sourceKey;
+      if (selectedParentId && !previous.parentId && !previous.sourceKey) {
+        accounting.applySelectedLcmToItemReceipt(context.newRecord, selectedParentId, {
+          deferLandedCosts: Boolean(firstCreateLink),
+        });
       }
       accounting.validateManagedItemReceipt(
         context.newRecord,
         context.oldRecord,
-        String(context.type || '').toLowerCase()
+        String(context.type || '').toLowerCase(),
+        { skipLandedCostValidation: Boolean(firstCreateLink) }
       );
     } catch (validationError) {
+      log.error({ title: 'LCM Item Receipt beforeSubmit failed', details: validationError.stack || String(validationError) });
       throw error.create({
         name: 'LCM_ITEM_RECEIPT_VALIDATION',
         message: validationError.message || String(validationError),
@@ -103,6 +134,7 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
   }
 
   function disableManagedFields(form) {
+    disableBodyField(form, TRANSACTION_FIELDS.itemReceipt.lcmManagement);
     ['itemreceive', 'item', 'quantity', 'location'].forEach((fieldId) => disableSublistField(form, 'item', fieldId));
     [TRANSACTION_FIELDS.itemReceipt.landedCostMethod].forEach((fieldId) => disableBodyField(form, fieldId));
 
@@ -115,12 +147,20 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
     }
   }
 
-  function disableBodyField(form, fieldId) {
+  function disableBodyField(form, fieldId, displayType = serverWidget.FieldDisplayType.DISABLED) {
     try {
       const field = form.getField({ id: fieldId });
-      field.updateDisplayType({ displayType: serverWidget.FieldDisplayType.DISABLED });
+      field.updateDisplayType({ displayType });
     } catch (ignored) {
       // Some account forms omit optional landed-cost fields.
+    }
+  }
+
+  function setBodyFieldDefault(form, fieldId, value) {
+    try {
+      form.getField({ id: fieldId }).defaultValue = value;
+    } catch (ignored) {
+      // The client and beforeSubmit validation remain authoritative if the field is unavailable.
     }
   }
 
