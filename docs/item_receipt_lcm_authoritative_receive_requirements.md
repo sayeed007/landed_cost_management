@@ -75,7 +75,7 @@ For every positive LCM Item row for the current PO:
 - match the native Item Receipt line by PO Line Key/order line and item;
 - set `itemreceive = true`;
 - set native Item Receipt `quantity = Quantity Receipt`;
-- set the receiving location from the LCM Item row;
+- prefill the receiving location from the LCM Item row; users may fill or override it before the first receipt save;
 - keep all other PO lines unselected (`itemreceive = false`).
 
 The system must never use the original PO quantity when the LCM contains a smaller `Quantity Receipt`.
@@ -128,6 +128,9 @@ When an LCM is selected:
 
 On successful save:
 
+- require a final Receiving Location on every received line, even when PO/LCM location was blank;
+- copy each actual saved receipt location back to the matching LCM Item together with its receipt link;
+- preserve that location during later LCM form loads/PO refreshes and reject location changes after linking;
 - write `custbody_lcm_ir_management` to the selected LCM;
 - write `custbody_lcm_ir_source_key` as `LCM<LCM ID>::PO<PO ID>`;
 - link matching LCM Item rows through `custrecord_lcmitems_item_receipt`;

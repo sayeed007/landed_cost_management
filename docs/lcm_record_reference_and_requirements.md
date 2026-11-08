@@ -68,7 +68,7 @@ This document is the working record and field reference for the Landed Cost Mana
 | Item | `custrecord_lcmitems_item` | Select, Item (`-10`) | Item from the PO item line. |
 | Description | `custrecord_lcmitems_description` | Text Area | Item/line description from the PO line; falls back to item text if memo is empty. |
 | Unit Type | `custrecord_lcmitems_unit_type` | Text | Unit text from the PO line. |
-| Receiving Location | `custrecord_lcmitems_receiving_location` | Select, Location (`-103`) | Read-only receiving location copied from the source PO line, with the PO header location as fallback. The selector writes its ID and display text before the LCM is saved; missing values on existing LCM Items are backfilled when the LCM form loads. |
+| Receiving Location | `custrecord_lcmitems_receiving_location` | Select, Location (`-103`) | Read-only PO line/header default until receipt creation. Users may fill or override it on the receipt. Successful receipt finalization copies the actual saved location to this item with the receipt link. Linked locations are locked and excluded from PO refresh/backfill. |
 | Expected Quantity Receipt | `custrecord_lcmitem_ex_receipt` | Text | PO line quantity still open for receipt: remaining quantity when partially received, otherwise PO quantity. |
 | Quantity Receipt | `custrecord_lcmitems_receipt` | Text | Editable quantity that this LCM record is going to receive and bill. Defaults to Expected Quantity Receipt. |
 | Quantity Remaining | `custrecord_lcmitems_quantity_remaining` | Text | Computed as Expected Quantity Receipt minus Quantity Receipt. |

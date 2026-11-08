@@ -319,7 +319,7 @@
       <defaultchecked>F</defaultchecked>
       <defaultselection></defaultselection>
       <defaultvalue></defaultvalue>
-      <description>Receiving Location copied from the source Purchase Order line, with the Purchase Order header location as fallback.</description>
+      <description>Defaults from the Purchase Order line, with header Location as fallback. After receipt creation, stores the actual saved Item Receipt line location and remains locked.</description>
       <displayheight></displayheight>
       <displaytype>NORMAL</displaytype>
       <displaywidth></displaywidth>

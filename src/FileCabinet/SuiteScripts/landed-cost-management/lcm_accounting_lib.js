@@ -821,7 +821,7 @@ define(
     const receivedLines = configureItemReceiptLines(
       receipt,
       { purchaseOrderId, purchaseOrderText: getRecordText(receipt, 'createdfrom'), rows: receiptRows },
-      { allowMissingLocation: false }
+      { useReceiptLocation: true }
     );
     log.audit({ title: `LCM ${parentId} IR lines after LCM plan`, details: JSON.stringify(describeReceiptLines(receipt)) });
     synchronizeItemReceiptInventoryDetails(receipt, receivedLines);
@@ -954,6 +954,7 @@ define(
       receipt,
       requireUnassigned: false,
       skipLandedCostValidation: Boolean(options && options.skipLandedCostValidation),
+      locationReferenceReceipt: previous.parentId || previous.sourceKey ? oldRecord : null,
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
     return { managed: true, parentId, purchaseOrderId };
@@ -3048,6 +3049,7 @@ define(
 
   function configureItemReceiptLines(receipt, group, options) {
     const allowMissingLocation = Boolean(options && options.allowMissingLocation);
+    const useReceiptLocation = Boolean(options && options.useReceiptLocation);
     const poLinesByKey = loadPurchaseOrderLineIndex(group.purchaseOrderId);
     const receiptLineCount = getLineCount(receipt, 'item');
     const usedReceiptLines = {};
@@ -3093,10 +3095,12 @@ define(
 
     return planned.map(({ row, receiptLine }) => {
       setLineValueIfChanged(receiptLine, 'itemreceive', true);
-      const receivingLocation = normalizeValue(row.receivingLocation).trim();
+      const receivingLocation = normalizeValue(
+        useReceiptLocation ? getSublistValue(receipt, 'item', 'location', receiptLine) : row.receivingLocation
+      ).trim();
       if (!receivingLocation && !allowMissingLocation) {
         throw new Error(
-          `LCM Item ${row.id} requires a Receiving Location. Fill Receiving Location on the LCM Items sublist before creating the Item Receipt.`
+          `LCM Item ${row.id} requires a Receiving Location. Select it on the Item Receipt or Receipt Details screen before saving.`
         );
       }
       if (receivingLocation) setLineValueIfChanged(receiptLine, 'location', receivingLocation);
@@ -4065,7 +4069,9 @@ define(
     const poAllocation = allocation.byPurchaseOrder[context.purchaseOrderId];
     if (!poAllocation) errors.push(`No landed-cost allocation was calculated for ${context.purchaseOrderText}.`);
 
-    const lineErrors = validateItemReceiptLinePlan(context.receipt, context.purchaseOrderId, source.items);
+    const lineErrors = validateItemReceiptLinePlan(
+      context.receipt, context.purchaseOrderId, source.items, options && options.locationReferenceReceipt
+    );
     errors.push(...lineErrors);
     if (options && options.requireUnassigned && !receiptLink.parentId && !receiptLink.sourceKey) {
       const existingAmounts = listNonZeroItemReceiptLandedCostFields(context.receipt);
@@ -4099,7 +4105,7 @@ define(
     };
   }
 
-  function validateItemReceiptLinePlan(receipt, purchaseOrderId, rows) {
+  function validateItemReceiptLinePlan(receipt, purchaseOrderId, rows, locationReferenceReceipt) {
     const errors = [];
     const poLinesByKey = loadPurchaseOrderLineIndex(purchaseOrderId);
     const expectedByReceiptLine = {};
@@ -4131,11 +4137,16 @@ define(
       if (currentQuantity === null || Math.abs(currentQuantity - row.quantity) > 0.000001) {
         errors.push(`Item Receipt line ${receiptLine + 1} quantity must equal LCM Item ${row.quantity}.`);
       }
-      if (row.receivingLocation) {
-        const currentLocation = normalizeValue(getSublistValue(receipt, 'item', 'location', receiptLine)).trim();
-        if (currentLocation !== String(row.receivingLocation)) {
-          errors.push(`Item Receipt line ${receiptLine + 1} location must match LCM Item ${row.receivingLocationText || row.receivingLocation}.`);
-        }
+      const currentLocation = normalizeValue(getSublistValue(receipt, 'item', 'location', receiptLine)).trim();
+      const referenceLine = locationReferenceReceipt
+        ? findTransformedItemReceiptLine(locationReferenceReceipt, sourceLine) : -1;
+      const lockedLocation = locationReferenceReceipt
+        ? normalizeValue(getSublistValue(locationReferenceReceipt, 'item', 'location', referenceLine)).trim()
+        : normalizeValue(row.receivingLocation).trim();
+      if (!currentLocation) {
+        errors.push(`LCM Item ${row.id} requires a Receiving Location on Item Receipt line ${receiptLine + 1}.`);
+      } else if ((row.itemReceiptId || locationReferenceReceipt) && currentLocation !== lockedLocation) {
+        errors.push(`Item Receipt line ${receiptLine + 1} location must match the saved receiving location ${lockedLocation || '(blank)'} for LCM Item ${row.id}.`);
       }
       const inventoryDetailError = validateItemReceiptInventoryDetailQuantity(receipt, receiptLine, row.quantity, row.id);
       if (inventoryDetailError) errors.push(inventoryDetailError);
@@ -4456,18 +4467,28 @@ define(
 
   function linkLcmItemsToItemReceipt(rows, itemReceiptId) {
     const receiptId = String(itemReceiptId);
+    const context = loadItemReceiptLinkContext(receiptId);
+    const errors = validateItemReceiptLinePlan(context.receipt, context.purchaseOrderId, rows);
+    if (errors.length) throw new Error(errors.join('\n'));
+    const poLinesByKey = loadPurchaseOrderLineIndex(context.purchaseOrderId);
     const changed = [];
     try {
       (rows || []).forEach((row) => {
         const previousReceiptId = normalizeValue(row.itemReceiptId).trim();
         if (previousReceiptId === receiptId) return;
+        const sourceLine = resolvePurchaseOrderLine(row, context.purchaseOrderId, poLinesByKey);
+        const receiptLine = findTransformedItemReceiptLine(context.receipt, sourceLine);
+        const receivingLocation = normalizeValue(getSublistValue(context.receipt, 'item', 'location', receiptLine)).trim();
         record.submitFields({
           type: RECORDS.lcmItems,
           id: row.id,
-          values: { [FIELDS.lcmItems.itemReceipt]: receiptId },
+          values: {
+            [FIELDS.lcmItems.itemReceipt]: receiptId,
+            [FIELDS.lcmItems.receivingLocation]: receivingLocation,
+          },
           options: { enableSourcing: true, ignoreMandatoryFields: true },
         });
-        changed.push({ id: row.id, previousReceiptId });
+        changed.push({ id: row.id, previousReceiptId, previousLocation: row.receivingLocation || '' });
       });
     } catch (error) {
       changed.reverse().forEach((row) => {
@@ -4475,7 +4496,10 @@ define(
           record.submitFields({
             type: RECORDS.lcmItems,
             id: row.id,
-            values: { [FIELDS.lcmItems.itemReceipt]: row.previousReceiptId || '' },
+            values: {
+              [FIELDS.lcmItems.itemReceipt]: row.previousReceiptId || '',
+              [FIELDS.lcmItems.receivingLocation]: row.previousLocation,
+            },
             options: { enableSourcing: true, ignoreMandatoryFields: true },
           });
         } catch (rollbackError) {

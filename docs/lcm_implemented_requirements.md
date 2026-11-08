@@ -288,6 +288,12 @@ The clean implementation handoff for the native PO Item Receipt -> `Select Eligi
 - `customscript_lcm_item_receipt_ue` applies the LCM line/quantity plan and validates it server-side even when the client prefill is unavailable or stale. On the first native create save it defers nonzero LCM landed-cost amounts until `afterSubmit`, then reloads and saves the receipt with the authoritative LCM amounts before linking LCM Items and running the existing allocation/finalization sequence. A category uses `Other Transaction` only when exactly one created Vendor Bill supplies that category and the Bill contains no other LCM Cost Category; multi-Bill and shared multi-category Bill cases use calculated `Manual` amounts.
 - The legacy Import LC Master client and the independent Bulk Receive scripts remain unchanged when no LCM is selected.
 
+### Receiving Location finalization — 8 November 2026
+
+- PO line/header Location supplies the initial LCM/receipt default. A blank PO location does not prevent users from choosing a valid location during receipt creation.
+- Both receipt flows accept a user-selected final Receiving Location. Native beforeSubmit preserves that location while validating LCM items and quantities.
+- Only after a receipt saves, its actual line location and receipt link are written together to matching LCM Items. Subsequent PO refreshes preserve the saved location, and receipt/child edits cannot change it after linking.
+
 ### 12.1 Item Receipt picker, LC number, and duplicate search correction
 
 - A create-mode Item Receipt now exposes both independent actions. `Select Eligible LCM` validates the selected Import LCM, returns to the native form, prefills the LCM plan, and leaves Inventory Detail entry/save to the user. `Create Item Receipt from LCM` validates the same eligibility and runs the full Receipt Details/PO-transform path. These are distinct workflows for full and partial receipts.

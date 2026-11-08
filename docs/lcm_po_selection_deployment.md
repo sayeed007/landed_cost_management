@@ -1,6 +1,6 @@
 # Landed Cost Management PO Selection SuiteScript
 
-Last updated: 2026-10-25
+Last updated: 2026-11-08
 
 ## Requirement Implemented
 
@@ -326,6 +326,13 @@ The PO-side picker has its own client script and auto-submits when the LCM selec
 The same form then renders a table with `Item`, `Receiving Location`, `Lot/Serial Number`, and `Bin Number (Optional)` columns.
 
 After linking, server validation locks the LCM-controlled Item Receipt plan and landed-cost fields while leaving physical inventory detail available for warehouse correction. Run `node --check` on all three Item Receipt scripts, then `npm run validate` and `npm run deploy`.
+
+### 2026-11-08 receiving-location correction
+
+- Native receipt save accepts the final user-selected location instead of requiring or reapplying the PO-sourced LCM location. Missing final locations fail with a receipt-specific message.
+- Receipt finalization synchronizes each actual saved line location together with its LCM Item receipt link. This applies to native and full Suitelet receipt creation.
+- Linked LCM locations are protected from PO refresh/backfill and direct edits. Test blank PO/LCM locations, changed receipt locations, and refreshes after linking.
+- Release verification: 14/14 Node tests pass; SDF validation succeeded (59/59 steps, 0 errors, 23 warnings). Deployed to Digital Ltd. account `9385847` on 8 November 2026 at 11:07:53 AM GMT+6 (178/178 steps, 0 errors, 23 bundle/audience warnings). Live receipt-save verification remains pending.
 
 ### 2026-10-27 correction checkpoint
 

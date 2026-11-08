@@ -494,7 +494,9 @@ define(['N/record', 'N/search', './lcm_po_selection_config'], (record, search, c
       getBillStatus(poLine.expectedQuantityReceipt, quantityReceipt)
     );
     setChangedValue(values, FIELDS.lcmItems.unitType, existingRow.unitType, poLine.unitType);
-    setChangedValue(values, FIELDS.lcmItems.receivingLocation, existingRow.receivingLocation, poLine.receivingLocation);
+    if (!existingRow.itemReceiptId) {
+      setChangedValue(values, FIELDS.lcmItems.receivingLocation, existingRow.receivingLocation, poLine.receivingLocation);
+    }
     setChangedValue(values, FIELDS.lcmItems.poCurrencyText, existingRow.poCurrencyText, poLine.poCurrencyText);
     setChangedValue(values, FIELDS.lcmItems.poRate, existingRow.poRate, poLine.poRate);
     setChangedValue(values, FIELDS.lcmItems.poValue, existingRow.poValue, getLineValue(poLine.poRate, quantityReceipt, poLine.exchangeRate));
@@ -653,7 +655,9 @@ define(['N/record', 'N/search', './lcm_po_selection_config'], (record, search, c
       const receivingLocation = poLineLocationsByKey[row.poLineKey] || poHeaderValues.location || '';
 
       setChangedValue(values, FIELDS.lcmItems.poCurrencyText, row.poCurrencyText, poCurrencyText);
-      setChangedValue(values, FIELDS.lcmItems.receivingLocation, row.receivingLocation, receivingLocation);
+      if (!row.itemReceiptId) {
+        setChangedValue(values, FIELDS.lcmItems.receivingLocation, row.receivingLocation, receivingLocation);
+      }
       setChangedValue(values, FIELDS.lcmItems.poValue, row.poValue, getLineValue(row.poRate, quantityReceipt, row.exchangeRate));
       setChangedValue(values, FIELDS.lcmItems.totalValue, row.totalValue, getLineValue(row.totalUnitCost, quantityReceipt));
 

@@ -123,7 +123,7 @@ define(
     if (!hasItemReceipt && !hasCreatedAccounting) return;
 
     const protectedFields = hasItemReceipt
-      ? [f.purchaseOrder, f.item, f.poLineKey, f.quantityReceipt, f.trackItem, f.itemReceipt]
+      ? [f.purchaseOrder, f.item, f.poLineKey, f.quantityReceipt, f.trackItem, f.itemReceipt, f.receivingLocation]
       : [f.trackItem];
     const changed = protectedFields.some((fieldId) => {
       if (isXedit(context)) return Boolean(changedFields[fieldId]);
@@ -134,7 +134,7 @@ define(
     throw error.create({
       name: 'LCM_ITEM_RECEIPT_LOCKED',
       message: hasItemReceipt
-        ? 'This LCM Item is linked to an Item Receipt and its PO, item, receipt quantity, tracking, and Item Receipt reference cannot be changed.'
+        ? 'This LCM Item is linked to an Item Receipt and its PO, item, receipt quantity, receiving location, tracking, and Item Receipt reference cannot be changed.'
         : 'This LCM Item belongs to LCM accounting that has already been created. Track Item cannot be changed because it controls landed-cost distribution.',
       notifyOff: false,
     });
@@ -147,7 +147,7 @@ define(
 
     throw error.create({
       name: 'LCM_RECEIVING_LOCATION_SOURCED',
-      message: 'Receiving Location is sourced from the Purchase Order and cannot be edited directly.',
+      message: 'Receiving Location defaults from the Purchase Order and is finalized from the Item Receipt. It cannot be edited directly.',
       notifyOff: false,
     });
   }
@@ -166,7 +166,25 @@ define(
       // the outer UI context. It is still an XEDIT with only this system field.
     }
 
-    return isXedit(context) && Object.keys(changedFields).length === 1 && Boolean(changedFields[f.receivingLocation]);
+    if (!isXedit(context)) return false;
+    const fields = Object.keys(changedFields);
+    if (fields.length === 1 && changedFields[f.receivingLocation]) return true;
+    if (fields.length !== 2 || !changedFields[f.receivingLocation] || !changedFields[f.itemReceipt]) return false;
+
+    // The Suitelet writes actual receipt location and its link together after a successful save.
+    const receiptId = getValue(context.newRecord, f.itemReceipt);
+    if (!receiptId) return false;
+    const item = loadPersistedItemForXedit(context, context.newRecord) || context.oldRecord;
+    const receipt = record.load({ type: record.Type.ITEM_RECEIPT, id: receiptId, isDynamic: false });
+    const parentId = getValue(item, f.parent);
+    const poId = getValue(item, f.purchaseOrder);
+    if (getValue(receipt, config.TRANSACTION_FIELDS.itemReceipt.sourceKey) !== `LCM${parentId}::PO${poId}`) return false;
+    for (let line = 0; line < receipt.getLineCount({ sublistId: 'item' }); line += 1) {
+      const value = (fieldId) => normalizeValue(receipt.getSublistValue({ sublistId: 'item', fieldId, line }));
+      if (value('item') === normalizeValue(getValue(item, f.item)) &&
+          value('location') === normalizeValue(getValue(context.newRecord, f.receivingLocation))) return true;
+    }
+    return false;
   }
 
   function normalizeValue(value) {
