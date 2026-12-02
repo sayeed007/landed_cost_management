@@ -226,6 +226,7 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
         <p>Created Bill rows: ${preview.createdBillRows.length}. Pending allocation rows: ${preview.unallocatedCreatedRows.length}. Allocation target item rows: ${preview.allocationTargetCount}.</p>
         ${preview.errors.length ? `<div class="lcm-error">${preview.errors.map(escapeHtml).join('<br>')}</div>` : ''}
         <p class="lcm-muted">This action does not create or append Vendor Bills. It recalculates item landed cost fresh from all created Bill-type Landed Cost rows on this LCM record.</p>
+        <p class="lcm-muted">If a marked Item Receipt was already saved but its LCM links are pending, this action retries history/link synchronization. It does not receive the PO again or change native receipt costing.</p>
         <p class="lcm-muted">Close this window without confirming if the preview is not correct.</p>
       </div>
     `;
@@ -354,7 +355,7 @@ define(['N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_config', './l
   }
 
   function renderResultHtml(result, backUrl) {
-    const rows = result.created
+    const rows = result.created.concat(result.recoveredReceipts || [])
       .map(
         (tran) => `<tr>
           <td>${escapeHtml(tran.label)}</td>

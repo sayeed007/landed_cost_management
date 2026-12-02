@@ -194,7 +194,14 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
   function clearLegacyLandedCosts(receipt) {
     getLegacyLandedCostFieldIds(receipt).forEach((fieldId) => {
       try {
-        setValue(receipt, fieldId, '');
+        // Native category definitions and source selectors must stay valid on the submitted form.
+        if (fieldId === 'custbody_ir_lc_master_ref' || /^landedcostsourcetran/i.test(fieldId)) {
+          setValue(receipt, fieldId, '');
+        } else if (/^landedcostamount/i.test(fieldId)) {
+          setValue(receipt, fieldId, 0);
+        } else if (/^landedcostsource/i.test(fieldId)) {
+          setTextOrValue(receipt, fieldId, 'Manual', 'MANUAL');
+        }
       } catch (error) {
         // Optional account fields are skipped; the server validates the final plan.
       }
@@ -303,14 +310,16 @@ define(['N/currentRecord', 'N/https', 'N/ui/dialog', 'N/url', './lcm_po_selectio
 
   function setOptionalValueOrText(rec, fieldId, value) {
     try {
-      setValue(rec, fieldId, value);
-      return;
-    } catch (error) {
-      try {
+      const field = rec.getField({ fieldId });
+      if (!field) return;
+      // LC Number may be a custom-list selector; its label is not an internal ID.
+      if (String(field.type).toLowerCase() === 'select') {
         rec.setText({ fieldId, text: String(value), ignoreFieldChange: true });
-      } catch (ignored) {
-        // Account-dependent LC Number field is optional.
+      } else {
+        setValue(rec, fieldId, value);
       }
+    } catch (ignored) {
+      // No matching optional field/list option: keep the LC Number on the source LCM.
     }
   }
 

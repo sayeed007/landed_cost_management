@@ -246,6 +246,7 @@ define(
       throw error;
     }
 
+    const recoveredReceipts = retryPendingItemReceiptFinalization(parentId);
     allocateCreatedCosts(parentId, preview.createdBillRows, { reset: true });
     const finalized = finalizeCostAllocationAfterReceipts(parentId, preview.createdBillRows);
     shipmentStatus.recalculate(parentId);
@@ -254,12 +255,34 @@ define(
       mode: preview.mode,
       modeText: preview.modeText,
       created: [],
+      recoveredReceipts,
       processedRowCount: 0,
       allocatedRowCount: finalized.allocatedRowCount,
       pendingAllocatedRowCount: preview.unallocatedCreatedRows.length,
       skippedRows: [],
       allocationTargetCount: preview.allocationTargetCount,
     };
+  }
+
+  function retryPendingItemReceiptFinalization(parentId) {
+    const purchaseOrderIds = uniqueIds(fetchLcmReceiptItems(parentId)
+      .filter((row) => !row.itemReceiptId)
+      .map((row) => row.purchaseOrderId));
+    const recovered = [];
+    purchaseOrderIds.forEach((purchaseOrderId) => {
+      const receipt = findGeneratedItemReceipt(parentId, purchaseOrderId);
+      if (!receipt) return;
+      try {
+        finalizeSelectedLcmItemReceipt(receipt.id, parentId);
+      } catch (error) {
+        throw new Error(
+          `Item Receipt ${receipt.id} is already saved, but LCM finalization remains pending. Do not create another receipt. ` +
+          `Open that existing receipt, correct the reported issue and Save. Then rerun Recalculate Landed Cost for history/link synchronization. ${error.message || error}`
+        );
+      }
+      recovered.push({ label: 'Item Receipt', id: receipt.id, tranid: receipt.tranid, action: 'Finalized existing receipt' });
+    });
+    return recovered;
   }
 
   function buildItemReceiptPreview(parentId, receiptInputs) {
@@ -296,6 +319,9 @@ define(
       applyItemReceiptInput(row, normalizedReceiptInputs[String(row.id)] || {})
     );
     preview.allocationTargetCount = preview.receiptItems.filter((row) => row.trackItem).length;
+    if (preview.createdBillRows.length) {
+      preview.errors.push(...validateLandedCostItemSetup(preview.receiptItems));
+    }
 
     if (!billRows.length) {
       preview.errors.push('Add and create at least one Bill-type Landed Cost row before creating Item Receipts.');
@@ -553,7 +579,7 @@ define(
     preview.groups
       .filter((group) => group.action === 'Relink existing receipt')
       .forEach((group) => {
-        linkLcmItemsToItemReceipt(group.rows, group.existingReceiptId);
+        finalizeSelectedLcmItemReceipt(group.existingReceiptId, parentId);
         created.push({
           label: 'Item Receipt',
           type: record.Type.ITEM_RECEIPT,
@@ -800,7 +826,7 @@ define(
     }
   }
 
-  function applySelectedLcmToItemReceipt(receipt, parentId, options) {
+  function applySelectedLcmToItemReceipt(receipt, parentId) {
     const purchaseOrderId = normalizeValue(getRecordValue(receipt, 'createdfrom')).trim();
     if (!purchaseOrderId) throw new Error('The Item Receipt must be created from a Purchase Order.');
 
@@ -829,54 +855,24 @@ define(
 
     const data = buildItemReceiptLinkData('', parentId, {
       receipt,
-      // A native create form may already contain client-prefilled landed costs. They are
-      // cleared for the first save and reapplied afterSubmit, so do not reject them here.
-      requireUnassigned: !(options && options.deferLandedCosts),
+      requireUnassigned: true,
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
 
-    if (options && options.deferLandedCosts) {
-      clearItemReceiptLandedCostsForCreate(receipt, data.group);
-    } else {
-      applyItemReceiptLandedCosts(receipt, data.group);
-    }
+    applyItemReceiptLandedCosts(receipt, data.group);
     setRequiredItemReceiptLcmManagement(receipt, parentId, data.purchaseOrderText);
     setRequiredItemReceiptSourceKey(receipt, data.sourceKey, data.purchaseOrderText);
     setOptionalTransactionLcNumber(receipt, data.group.lcNumber);
     appendItemReceiptMemo(receipt, parentId, data.purchaseOrderText);
     log.audit({
-      title: `LCM ${parentId} IR landed cost ${options && options.deferLandedCosts ? 'deferred' : 'after apply'}`,
+      title: `LCM ${parentId} IR landed cost after apply`,
       details: JSON.stringify(describeLandedCostFields(receipt)),
     });
     return data;
   }
 
-  function clearItemReceiptLandedCostsForCreate(receipt, group) {
-    (group.landedCosts || [])
-      .filter((entry) => (entry.amount || 0) !== 0)
-      .forEach((entry) => {
-        getTransactionLandedCostFieldIds(receipt, 'amount', entry).forEach((fieldId) => {
-          try {
-            receipt.setValue({ fieldId, value: 0 });
-          } catch (error) {
-            // The afterSubmit step will apply the authoritative amount on the saved receipt.
-          }
-        });
-        getTransactionLandedCostFieldIds(receipt, 'sourcetran', entry).forEach((fieldId) => {
-          try {
-            receipt.setValue({ fieldId, value: '' });
-          } catch (error) {
-            // Optional source-transaction fields vary by account form.
-          }
-        });
-        setItemReceiptLandedCostSourceManual(receipt, entry);
-      });
-  }
-
   function clearLegacyItemReceiptLandedCostData(receipt) {
-    // The browser prefill already clears legacy data and submits a blank reference. Blanking every
-    // landed-cost source/category again on the server leaves unused categories without a source,
-    // which NetSuite rejects with "An unexpected error has occurred".
+    // Keep native category definitions and valid sources when replacing legacy costs.
     if (!normalizeValue(getRecordValue(receipt, 'custbody_ir_lc_master_ref')).trim()) return;
     try {
       receipt.setValue({ fieldId: 'custbody_ir_lc_master_ref', value: '' });
@@ -891,10 +887,20 @@ define(
       fields = [];
     }
     fields
-      .filter((fieldId) => /^landedcost(?:category|amount|source|sourcetran)/i.test(String(fieldId)))
+      .filter((fieldId) => /^landedcost(?:amount|source)/i.test(String(fieldId)))
       .forEach((fieldId) => {
         try {
-          receipt.setValue({ fieldId, value: /^landedcostamount/i.test(String(fieldId)) ? 0 : '' });
+          if (/^landedcostsourcetran/i.test(String(fieldId))) {
+            receipt.setValue({ fieldId, value: '' });
+          } else if (/^landedcostamount/i.test(String(fieldId))) {
+            receipt.setValue({ fieldId, value: 0 });
+          } else {
+            try {
+              receipt.setText({ fieldId, text: 'Manual' });
+            } catch (textError) {
+              receipt.setValue({ fieldId, value: 'MANUAL' });
+            }
+          }
         } catch (error) {
           // Optional landed-cost fields vary by account form; the apply step below fails clearly
           // if an amount or source field required by this LCM is unavailable.
@@ -902,7 +908,7 @@ define(
       });
   }
 
-  function validateManagedItemReceipt(receipt, oldRecord, eventType, options) {
+  function validateManagedItemReceipt(receipt, oldRecord, eventType) {
     const current = getItemReceiptLinkState(receipt);
     const previous = oldRecord ? getItemReceiptLinkState(oldRecord) : { parentId: '', sourceKey: '', poId: '' };
 
@@ -953,10 +959,18 @@ define(
     const data = buildItemReceiptLinkData(receipt.id || '', parentId, {
       receipt,
       requireUnassigned: false,
-      skipLandedCostValidation: Boolean(options && options.skipLandedCostValidation),
+      skipLandedCostValidation: true,
       locationReferenceReceipt: previous.parentId || previous.sourceKey ? oldRecord : null,
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
+    // Repair the old deferred-create state only during the user's native edit Save.
+    // afterSubmit never changes a receipt's native landed-cost inputs or saves it again.
+    if (oldRecord && (previous.parentId || previous.sourceKey) && data.lcmItems.length &&
+        !data.lcmItems.some((row) => row.itemReceiptId) && !listNonZeroItemReceiptLandedCostFields(oldRecord).length) {
+      applyItemReceiptLandedCosts(receipt, data.group);
+    }
+    const costErrors = validateItemReceiptLandedCostPlan(receipt, data.group);
+    if (costErrors.length) throw new Error(costErrors.join('\n'));
     return { managed: true, parentId, purchaseOrderId };
   }
 
@@ -1536,6 +1550,32 @@ define(
 
   function fetchLcmReceiptItems(parentId) {
     return fetchLcmItemRows(parentId).filter((row) => row.quantity !== null && row.quantity > 0);
+  }
+
+  function validateLandedCostItemSetup(rows) {
+    const errors = [];
+    const itemSetup = Object.create(null);
+    (rows || []).filter((row) => row.trackItem && row.quantity > 0).forEach((row) => {
+      const itemId = String(row.itemId || '');
+      if (!itemSetup[itemId]) {
+        try {
+          const fields = search.lookupFields({ type: 'item', id: itemId, columns: ['tracklandedcost'] });
+          itemSetup[itemId] = { enabled: isChecked(fields.tracklandedcost) };
+        } catch (error) {
+          itemSetup[itemId] = { error: error.message || String(error) };
+        }
+      }
+      const setup = itemSetup[itemId];
+      if (setup.error) {
+        errors.push(`Cannot verify Track Landed Cost for LCM Item ${row.id} (${row.itemText || itemId}): ${setup.error}`);
+      } else if (!setup.enabled) {
+        errors.push(
+          `LCM Item ${row.id} (${row.itemText || itemId}) requires Track Landed Cost on its NetSuite item record. ` +
+          'Enable Purchasing/Inventory > Track Landed Cost before receiving. LCM Track Item does not enable this item setting.'
+        );
+      }
+    });
+    return errors;
   }
 
   function buildItemReceiptPrefillPlan(rows, purchaseOrderId, poLinesByKey) {
@@ -3911,6 +3951,7 @@ define(
 
     source.costRows = fetchLandedCostRows(parentId).filter((row) => row.targetMode === MODES.bill);
     source.createdBillRows = source.costRows.filter((row) => row.isCreated);
+    if (source.createdBillRows.length) errors.push(...validateLandedCostItemSetup(source.items));
     if (!source.costRows.length) {
       errors.push(`LCM ${parentId} has no Bill-type Landed Cost rows.`);
     } else if (source.costRows.some((row) => !row.isCreated)) {
@@ -4528,23 +4569,10 @@ define(
   }
 
   function finalizeSelectedLcmItemReceipt(itemReceiptId, parentId) {
-    let data = buildItemReceiptLinkData(itemReceiptId, parentId, {
+    const data = buildItemReceiptLinkData(itemReceiptId, parentId, {
       requireUnassigned: false,
-      skipLandedCostValidation: true,
     });
     if (data.errors.length) throw new Error(data.errors.join('\n'));
-
-    const landedCostErrors = validateItemReceiptLandedCostPlan(data.receipt, data.group);
-    if (landedCostErrors.length) {
-      applyItemReceiptLandedCosts(data.receipt, data.group);
-      try {
-        data.receipt.save({ enableSourcing: true, ignoreMandatoryFields: false });
-      } catch (error) {
-        throw new Error(`Item Receipt ${itemReceiptId} could not apply LCM landed cost after creation: ${error.message || error}`);
-      }
-      data = buildItemReceiptLinkData(itemReceiptId, parentId, { requireUnassigned: false });
-      if (data.errors.length) throw new Error(data.errors.join('\n'));
-    }
 
     const receiptId = String(itemReceiptId);
     const rowsToLink = data.lcmItems.filter(
@@ -4694,15 +4722,16 @@ define(
     if (!value) return;
     const fieldId = TRANSACTION_FIELDS.itemReceipt.lcNumber;
     try {
-      rec.setValue({ fieldId, value });
-      if (normalizeValue(getRecordValue(rec, fieldId)).trim() === value) return;
+      const field = rec.getField({ fieldId });
+      if (!field) return;
+      // A custom-list selector resolves LC text through setText, never as a raw ID.
+      if (String(field.type).toLowerCase() === 'select') {
+        rec.setText({ fieldId, text: value });
+      } else {
+        rec.setValue({ fieldId, value });
+      }
     } catch (ignored) {
-      // The account may omit this compatibility field or expose it as a list.
-    }
-    try {
-      rec.setText({ fieldId, text: value });
-    } catch (ignored) {
-      // The LCM source remains authoritative when the optional field is unavailable.
+      // No matching optional field/list option: keep the LC Number on the source LCM.
     }
   }
 

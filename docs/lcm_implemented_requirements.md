@@ -1,8 +1,23 @@
 # Landed Cost Management - Implemented Requirements
 
-Last updated: 2026-10-25
+Last updated: 2026-11-10
 
 This document tracks implemented behavior for the Landed Cost Management customization. Extend this file chunk by chunk as new requirements are added. For record and field references, see [lcm_record_reference_and_requirements.md](./lcm_record_reference_and_requirements.md).
+
+### 10 November 2026 native costing boundary and saved-receipt recovery
+
+- Confirmed LCM 62 / PO 17275 / Item Receipt 17277 failure: the receipt saved, then the old `afterSubmit` attempted a second cost-bearing receipt save. NetSuite refused Value allocation; the user confirmed both inventory items had native `Track Landed Cost` disabled. LCM's own tracked flags were enabled and PO rates were positive.
+- The native prefill/save and full Suitelet preview now validate the item-master setting for every positive tracked target. Errors name the affected item and no master settings or allocation methods are changed automatically.
+- Removed deferred landed-cost clearing and the second native save. Costs are prepared before native Save; `afterSubmit` validates saved native amounts and synchronizes only LCM history/links/derived values/status.
+- Recalculate finds existing marked receipts whose child links are missing and retries history finalization only. It neither receives a PO again nor changes native receipt costs. The result identifies recovered existing receipts. Zero-cost receipts created by the old deferred flow can prepare their missing inputs through their own explicit Edit/Save before history synchronization.
+- All 28 regression tests pass. Live recovery remains pending until item setup is corrected and existing receipt 17277 is saved; connector record restrictions prevent doing that directly.
+
+### 10 November 2026 native receipt save hardening
+
+- Fixed client and server legacy landed-cost cleanup: unused native categories retain their definitions and valid Manual source selectors; old amounts become numeric zero and old source transaction references are cleared.
+- Made the optional transaction LC Number setter field-type aware in both client prefill and shared accounting paths. A Select resolves an existing label with `setText`; an unmatched label is skipped, and a text field still receives the LCM text normally.
+- Live evidence: LCM 61 / PO 17270 uses two full-quantity item rows and Bill 17271 with two categories. The LCM LC Number is absent from the transaction custom list. PO/item access is still blocked by subsidiary restrictions, so exact failed-save causality and a successful live receipt save are pending.
+- All 18 Node tests pass, including four new regression tests that failed before the changes.
 
 ## 1. Header-Level PO Selection
 

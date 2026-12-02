@@ -1,8 +1,16 @@
 # Landed Cost Management - Record Reference
 
-Last updated: 2026-10-25
+Last updated: 2026-11-10
 
 This document is the working record and field reference for the Landed Cost Management customization. It captures the current NetSuite custom records, field usage, and parent-child relationships. For implemented behavior and requirement chunks, see [lcm_implemented_requirements.md](./lcm_implemented_requirements.md).
+
+### 10 November 2026 receipt payload correction
+
+Native costing boundary: LCM supplies receipt inputs; NetSuite performs valuation/GL costing on the native save. After-submit LCM work is limited to validation, custom linkage/history, derived LCM values and status, with no second native receipt save. NetSuite item `Track Landed Cost` is required for positive tracked allocation targets and is separate from LCM `Track Item`. Recalculate can retry missing history links against an existing source marker without changing native receipt costs or creating another receipt. A legacy deferred zero-cost receipt must be repaired through its own explicit Edit/Save.
+
+- Native receipt cleanup preserves NetSuite's category definitions and valid Manual sources; it clears legacy source Bill references and resets amounts to numeric zero before applying LCM costs.
+- `custbody_lc_number` is account-dependent. On account `9385847` it is a Select to `customlist466`; LCM 61's LC Number `LC-253647360345` has no matching option. Client and server resolve existing list labels with `setText` and skip unmatched optional values. They never submit LC text as a list internal ID. The LCM's own LC Number remains authoritative.
+- Four regressions reproduced invalid cleanup/Select writes before the fix. These findings are verified in code and account metadata; the exact native save failure remains unconfirmed without execution logs or an end-to-end receipt save.
 
 ## 1. Root Custom Record
 

@@ -1,6 +1,6 @@
 # Landed Cost Management PO Selection SuiteScript
 
-Last updated: 2026-11-08
+Last updated: 2026-11-10
 
 ## Requirement Implemented
 
@@ -326,6 +326,28 @@ The PO-side picker has its own client script and auto-submits when the LCM selec
 The same form then renders a table with `Item`, `Receiving Location`, `Lot/Serial Number`, and `Bin Number (Optional)` columns.
 
 After linking, server validation locks the LCM-controlled Item Receipt plan and landed-cost fields while leaving physical inventory detail available for warehouse correction. Run `node --check` on all three Item Receipt scripts, then `npm run validate` and `npm run deploy`.
+
+### 2026-11-10 native costing boundary
+
+- Removed deferred cost clearing on first receipt creation and all native landed-cost writes/saves from after-submit finalization. Receipt inputs are prepared before native Save; after-submit validates native data and synchronizes LCM records only.
+- Added item-master `Track Landed Cost` validation before native receipt save and in the full Suitelet preview. Recalculate retries history synchronization only for an already-marked receipt with missing child links. It never creates a new receipt or rewrites native costs. A legacy zero-cost deferred receipt can prepare missing LCM inputs during its own explicit Edit/Save.
+- Regression verification: 28/28 Node tests and syntax checks pass. User confirmed native item tracking is disabled for the LCM 62 items; receipt 17277 already exists. Live recovery needs corrected item setup followed by Edit/Save of that same receipt. No inventory item configuration was changed by script.
+- Release verified on 10 November 2026: SDF validation passed 59/59 at 1:22:48 PM GMT+6, with 0 errors and 23 existing warnings. Targeted upload updated `lcm_accounting_lib.js`, `lcm_accounting_suitelet.js` and `lcm_item_receipt_user_event.js` in account `9385847`; reimport/readback matched all three local files. The full-project File Cabinet permission limitation remains, so no successful full SDF deployment is claimed. Existing receipt 17277 has not been edited by the agent.
+
+### 2026-11-10 native receipt payload correction
+
+- Client prefill and server legacy cleanup preserve native category/source definitions, reset legacy amounts to numeric zero, and clear old source transaction links.
+- Optional LC Number writes inspect the field type. Select fields use an existing option label; unmatched labels are skipped instead of being submitted as internal IDs. Text fields retain the previous LC text behavior.
+- Regression verification: 18/18 Node tests and changed-script syntax checks pass. Four new tests reproduced the unsafe cleanup and Select writes before the fix. Live receipt save for PO 17270 / LCM 61 remains pending; current role subsidiary restrictions still prevent transaction/item inspection.
+- Release: SDF validation passed 59/59 at 11:48:01 AM GMT+6, with 0 errors and 23 existing warnings. Full project deployment failed at BEGIN_DEPLOYMENT with `PermissionDeniedFileCabinetException: Access denied` before object/file update steps. Targeted `suitecloud file:upload` then successfully updated only `lcm_accounting_lib.js` and `lcm_item_receipt_lcm_cost_prefill_client.js` in their existing deployed folder. Both files were reimported into the ignored review workspace and matched local content. Reopen the native PO receipt before selecting LCM 61 so the old client payload is not retained. No SDF object changes were required by this fix.
+
+### 2026-11-10 connector role access
+
+- Connector role `customrole1826` is **Digital Developer**. Its existing PO, Vendor Bill and Item permissions are Full; subsidiary access was `OWN` with cross-subsidiary viewing disabled.
+- Added only `TRAN_FIND = VIEW` (Transactions > Find Transaction), required by `/SuiteScripts/saved_search_ue.js` during PO beforeLoad. Validation passed 17/17; targeted role deployment passed 19/19 at 11:36:29 AM GMT+6, account `9385847`, 0 errors and 6 warnings (one feature declaration and five unsupported custom role fields ignored). Reimport confirmed the permission was retained.
+- The isolated role snapshot, original backup and deployment log are under ignored `logs/role-access-review-20261110/`; no role object was added to the LCM application's wildcard deployment.
+- PO `17270` now passes the missing Find Transaction check, but record access is still blocked by role restrictions. Subsidiary 11 (Electronics Distribution Ltd.) needs to be added to the role's allowed subsidiary selection in NetSuite UI while preserving existing selections. SDF does not support the Subsidiaries selection field; do not widen access to every subsidiary as a workaround.
+- This access change does not diagnose or fix the intermittent Item Receipt save error for LCM 61.
 
 ### 2026-11-08 receiving-location correction
 

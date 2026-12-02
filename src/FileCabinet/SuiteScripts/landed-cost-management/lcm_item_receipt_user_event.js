@@ -86,21 +86,13 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
           ? String(context.request.parameters.custparam_lcm_id || '').trim()
           : '';
       const selectedParentId = current.parentId || current.sourceParentId || requestLcmId;
-      const firstCreateLink =
-        String(context.type || '').toLowerCase() === String(context.UserEventType.CREATE || 'create').toLowerCase() &&
-        selectedParentId &&
-        !previous.parentId &&
-        !previous.sourceKey;
       if (selectedParentId && !previous.parentId && !previous.sourceKey) {
-        accounting.applySelectedLcmToItemReceipt(context.newRecord, selectedParentId, {
-          deferLandedCosts: Boolean(firstCreateLink),
-        });
+        accounting.applySelectedLcmToItemReceipt(context.newRecord, selectedParentId);
       }
       accounting.validateManagedItemReceipt(
         context.newRecord,
         context.oldRecord,
-        String(context.type || '').toLowerCase(),
-        { skipLandedCostValidation: Boolean(firstCreateLink) }
+        String(context.type || '').toLowerCase()
       );
     } catch (validationError) {
       log.error({ title: 'LCM Item Receipt beforeSubmit failed', details: validationError.stack || String(validationError) });
@@ -127,7 +119,9 @@ define(['N/error', 'N/log', 'N/ui/serverWidget', 'N/url', './lcm_po_selection_co
       });
       throw error.create({
         name: 'LCM_ITEM_RECEIPT_FINALIZATION',
-        message: finalizationError.message || String(finalizationError),
+        message: `Item Receipt ${context.newRecord.id} was saved, but LCM finalization is pending. ` +
+          `Do not create another receipt. Correct the reported issue on this receipt, then run Recalculate Landed Cost on LCM ${parentId} to retry history/link synchronization. ` +
+          (finalizationError.message || String(finalizationError)),
         notifyOff: false,
       });
     }

@@ -7,14 +7,14 @@ function loadAccountingLibrary() {
   const source = fs.readFileSync(
     'src/FileCabinet/SuiteScripts/landed-cost-management/lcm_accounting_lib.js',
     'utf8'
-  );
+  ).replace('    MODES,\n', '    clearLegacyItemReceiptLandedCostData, setOptionalTransactionLcNumber,\n    MODES,\n');
   let exported;
   const context = {
     define: (dependencies, factory) => {
       exported = factory({}, {}, {}, {}, {
         RECORDS: {},
         FIELDS: { landedCostManagement: {}, lcmItems: {}, lcmLandedCosts: {}, lcmCostItemMap: {} },
-        TRANSACTION_FIELDS: { vendorBill: {}, vendorBillLine: {}, itemReceipt: {}, purchaseOrder: {} },
+        TRANSACTION_FIELDS: { vendorBill: {}, vendorBillLine: {}, itemReceipt: { lcNumber: 'custbody_lc_number' }, purchaseOrder: {} },
         ACCOUNT_CONSTANTS: {},
         DEFAULTS: {},
         SHIPMENT_STATUS: {},
@@ -24,6 +24,50 @@ function loadAccountingLibrary() {
   vm.runInNewContext(source, context, { filename: 'lcm_accounting_lib.js' });
   return exported;
 }
+
+test('server LC Number compatibility field accepts a matching select label without writing arbitrary IDs', () => {
+  const accounting = loadAccountingLibrary();
+  let value = '';
+  const receipt = {
+    getField: () => ({ type: 'select' }),
+    getValue: () => value,
+    setValue: ({ value: next }) => { value = next; },
+    setText: ({ text }) => {
+      if (text !== 'LC-1234') throw new Error('Unknown list option');
+      value = '1';
+    },
+  };
+  accounting.setOptionalTransactionLcNumber(receipt, 'LC-253647360345');
+  assert.equal(value, '');
+  accounting.setOptionalTransactionLcNumber(receipt, 'LC-1234');
+  assert.equal(value, '1');
+  receipt.getField = () => ({ type: 'text' });
+  accounting.setOptionalTransactionLcNumber(receipt, 'LC-253647360345');
+  assert.equal(value, 'LC-253647360345');
+});
+
+test('server legacy cleanup preserves native category definitions and resets every exposed source to Manual', () => {
+  const values = {
+    custbody_ir_lc_master_ref: '29',
+    landedcostcategory1: '1', landedcostamount1: 500, landedcostsource1: 'OTHTRAN', landedcostsourcetran1: '123',
+    landedcostcategory7: '7', landedcostamount7: 2000, landedcostsource7: 'MANUAL', landedcostsourcetran7: '',
+  };
+  const receipt = {
+    getFields: () => Object.keys(values),
+    getValue: ({ fieldId }) => values[fieldId] ?? '',
+    getText: ({ fieldId }) => values[fieldId] === 'MANUAL' ? 'Manual' : '',
+    setValue: ({ fieldId, value }) => { values[fieldId] = value; },
+    setText: ({ fieldId, text }) => { values[fieldId] = text === 'Manual' ? 'MANUAL' : text; },
+  };
+  loadAccountingLibrary().clearLegacyItemReceiptLandedCostData(receipt);
+  assert.equal(values.custbody_ir_lc_master_ref, '');
+  for (const id of [1, 7]) {
+    assert.equal(values[`landedcostcategory${id}`], String(id));
+    assert.equal(values[`landedcostsource${id}`], 'MANUAL');
+    assert.equal(values[`landedcostamount${id}`], 0);
+    assert.equal(values[`landedcostsourcetran${id}`], '');
+  }
+});
 
 test('item receipt search results are unique by transaction id', () => {
   const accounting = loadAccountingLibrary();

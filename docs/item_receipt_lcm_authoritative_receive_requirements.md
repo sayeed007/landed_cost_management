@@ -123,8 +123,17 @@ When an LCM is selected:
 5. If one created Vendor Bill is the source for a category, use `Other Transaction` and link that Bill.
 6. If a category represents multiple Bills or cannot use one source transaction, use `Manual` with the cumulative allocated amount.
 7. Do not allow Import LC Master and LCM landed costs to coexist on the same receipt.
+8. Preserve native landed-cost category definitions during cleanup. Reset old amounts to numeric zero, clear old source transaction references, and set source selectors to Manual; never submit blank native category/source controls for unused categories.
+9. Copy LC Number according to the transaction field type. For a Select field, resolve an existing option by label with `setText`; if no option matches, leave the optional field unchanged and retain LC Number on the linked LCM. Never write the LC text as an internal ID or create list options automatically.
 
 ### 5. Relationship and finalization
+
+Native item setup and save boundary (10 November 2026):
+
+- Every received LCM allocation target must have `Track Landed Cost` enabled on the NetSuite item master. LCM `Track Item` is a separate allocation choice. Refuse an ineligible item before the receipt saves; do not enable its master setting automatically or change the allocation method to bypass it.
+- All native landed-cost inputs must be present before the user's Save. NetSuite performs inventory valuation and GL costing during that save. Do not clear those inputs and save the receipt a second time from `afterSubmit`.
+- After save, validate the saved native costs and update only LCM linkage/history/derived values and status. Recalculate may retry missing history links on the already-marked receipt, without rewriting native receipt costing or receiving the PO again.
+- For a receipt produced by the retired deferred flow (zero native landed costs and no LCM child links), fix native item setup, then explicitly Edit/Save that same receipt. Its `beforeSubmit` may prepare missing LCM cost inputs; `afterSubmit` only synchronizes history. Already-linked receipts retain their cost locks.
 
 On successful save:
 
