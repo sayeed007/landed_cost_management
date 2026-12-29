@@ -52,6 +52,14 @@ define(['N/record', 'N/search', './lcm_po_selection_config'], (record, search, c
     return Math.max(0, expected - receiving);
   }
 
+  // PO unit price in the PO currency; callers convert it with the PO exchange rate. The search
+  // column `rate` is already in base currency, so using it converts twice. The line amount wins
+  // over `fxrate` because a PO amount can be overridden and NetSuite receives at the amount.
+  function getForeignUnitRate(foreignAmount, quantity, foreignRate) {
+    if (foreignAmount === null || !quantity) return foreignRate;
+    return Math.abs(foreignAmount / quantity);
+  }
+
   function getLineValue(unitCost, quantityReceipt, exchangeRate) {
     return roundCurrency((toNumber(unitCost) || 0) * (toNumber(exchangeRate) || 1) * (toNumber(quantityReceipt) || 0));
   }
@@ -230,7 +238,8 @@ define(['N/record', 'N/search', './lcm_po_selection_config'], (record, search, c
         'memo',
         'quantity',
         'quantityshiprecv',
-        'rate',
+        'fxrate',
+        'fxamount',
         'unit',
         'currency',
         'exchangerate',
@@ -252,7 +261,11 @@ define(['N/record', 'N/search', './lcm_po_selection_config'], (record, search, c
         quantity === null ? null : quantity - (alreadyReceived === null ? 0 : alreadyReceived);
       const itemTypeValue = String(result.getValue(itemTypeColumn) || '');
       const itemTypeText = String(result.getText(itemTypeColumn) || '');
-      const poRate = toNumber(result.getValue({ name: 'rate' }));
+      const poRate = getForeignUnitRate(
+        toNumber(result.getValue({ name: 'fxamount' })),
+        quantity,
+        toNumber(result.getValue({ name: 'fxrate' }))
+      );
       const exchangeRate = String(result.getValue({ name: 'exchangerate' }) || '');
       const lineLocation = String(result.getValue({ name: 'location' }) || '');
       const lineLocationText = String(result.getText({ name: 'location' }) || '');

@@ -83,7 +83,7 @@ Native costing boundary: LCM supplies receipt inputs; NetSuite performs valuatio
 | Receive Status | `custrecord_lcmitems_bill_status` | Text | `full` when Expected Quantity Receipt equals Quantity Receipt; otherwise `partial`. Existing field ID is retained for compatibility. |
 | PO Currency | `custrecord_lcmitems_po_currency_text` | Text | PO transaction currency text. |
 | Exchange Rate | `custrecord_lcmitems_exchange_rate` | Text | Exchange rate from the PO line/header search result. |
-| PO Rate | `custrecord_lcmitems_po_rate` | Currency | PO line rate. |
+| PO Rate | `custrecord_lcmitems_po_rate` | Currency | PO line unit price in the PO currency: foreign line amount divided by quantity, falling back to the foreign rate. Never the search column `rate`, which is already in base currency. |
 | PO Value | `custrecord_lcmitems_po_value` | Currency | PO Rate multiplied by PO Exchange Rate and editable Quantity Receipt. Stored in base currency for allocation comparison. |
 | Unit Landed Cost | `custrecord_lcmitems_unit_landed_cost` | Currency | Result field for Bill landed-cost allocation per unit. Journal Entry amounts are not included in this calculation. |
 | Total Unit Cost | `custrecord_lcmitems_total_unit_cost` | Currency | Result field for converted PO rate plus Bill allocated landed cost per unit. Journal Entry amounts are not included in this calculation. |
