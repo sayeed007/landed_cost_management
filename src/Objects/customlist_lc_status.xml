@@ -1,0 +1,29 @@
+<customlist scriptid="customlist_lc_status">
+  <description>LC Status</description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>LC Status</name>
+  <customvalues>
+    <customvalue scriptid="val_38688_9385847_757">
+      <abbreviation>O</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Open</value>
+    </customvalue>
+    <customvalue scriptid="val_38689_9385847_329">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Closed</value>
+    </customvalue>
+    <customvalue scriptid="val_38690_9385847_772">
+      <abbreviation>C</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Cancel</value>
+    </customvalue>
+    <customvalue scriptid="val_38691_9385847_953">
+      <abbreviation>A</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Amend</value>
+    </customvalue>
+  </customvalues>
+</customlist>

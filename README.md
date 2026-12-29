@@ -33,10 +33,14 @@ Vendor Bills.
 Internal IDs differ between accounts, so none are hardcoded. In each account:
 
 1. Before deploying, confirm that these existing objects are present and mean the
-   same thing: `customlist_lc_type` (with an active `Import` or `LC Bill (Import)`
-   option), `customlist_bill_type` (with `LC Bill`), `customlist_lc_status`,
-   `customlist_wmsse_ports`, `custbody12` (Vendor Bill `Bill Type`) and
-   `custbody_po_type` (PO type, with `Import`).
+   same thing: `customlist_wmsse_ports` (locked, so SDF cannot export it),
+   `custbody12` (Vendor Bill `Bill Type`) and `custbody_po_type` (PO type, with
+   `Import`).
+   The project ships `customlist_lc_type`, `customlist_bill_type` and
+   `customlist_lc_status`. If the target account already has any of them, compare
+   the values first: deploying overwrites the existing list. To keep the account's
+   list, remove that file from `src/Objects` and add the ID to the manifest
+   dependencies for that deployment.
 2. Confirm that `customlist2527` is unused or is already the LCM Shipment Status
    list. Its ID is auto-generated, so another account may use it for another list.
 3. `custbody_lc_number` and `custbody_ir_lc_master_ref` are optional.

@@ -1,0 +1,19 @@
+<customlist scriptid="customlist_bill_type">
+  <description>Bill Type</description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>Bill Type</name>
+  <customvalues>
+    <customvalue scriptid="val_38725_9385847_577">
+      <abbreviation>R</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Regular Bill</value>
+    </customvalue>
+    <customvalue scriptid="val_38726_9385847_736">
+      <abbreviation>L</abbreviation>
+      <isinactive>F</isinactive>
+      <value>LC Bill</value>
+    </customvalue>
+  </customvalues>
+</customlist>

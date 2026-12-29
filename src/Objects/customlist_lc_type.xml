@@ -1,0 +1,44 @@
+<customlist scriptid="customlist_lc_type">
+  <description>LC Type</description>
+  <isinactive>F</isinactive>
+  <ismatrixoption>F</ismatrixoption>
+  <isordered>T</isordered>
+  <name>LC Type</name>
+  <customvalues>
+    <customvalue scriptid="val_38677_9385847_675">
+      <abbreviation>S</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Sight</value>
+    </customvalue>
+    <customvalue scriptid="val_38678_9385847_781">
+      <abbreviation>D</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Deferred</value>
+    </customvalue>
+    <customvalue scriptid="val_38679_9385847_665">
+      <abbreviation>U</abbreviation>
+      <isinactive>F</isinactive>
+      <value>UPAS</value>
+    </customvalue>
+    <customvalue scriptid="val_77014_9385847_600">
+      <abbreviation>I</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Import</value>
+    </customvalue>
+    <customvalue scriptid="val_77015_9385847_638">
+      <abbreviation>E</abbreviation>
+      <isinactive>F</isinactive>
+      <value>Export</value>
+    </customvalue>
+    <customvalue scriptid="val_77016_9385847_566">
+      <abbreviation>B</abbreviation>
+      <isinactive>F</isinactive>
+      <value>B2B</value>
+    </customvalue>
+    <customvalue scriptid="val_77017_9385847_744">
+      <abbreviation>N</abbreviation>
+      <isinactive>F</isinactive>
+      <value>None</value>
+    </customvalue>
+  </customvalues>
+</customlist>

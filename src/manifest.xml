@@ -21,10 +21,7 @@
       <feature required="true">MULTICURRENCY</feature>
     </features>
     <objects>
-      <object>customlist_lc_type</object>
-      <object>customlist_bill_type</object>
       <object>customlist_wmsse_ports</object>
-      <object>customlist_lc_status</object>
       <object>custbody12</object>
       <object>custbody_po_type</object>
     </objects>
