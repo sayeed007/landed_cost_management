@@ -28,13 +28,26 @@ Vendor Bills.
 - Child checkbox field: `custrecord_lcmitems_track_item`
 - Landed Cost profile field: `custrecord_lcm_lcm_cost_profile`
 
-## Account Constants
+## Account Setup
 
-Before relying on new Journal rows, set the fixed account IDs in
-`src/FileCabinet/SuiteScripts/landed-cost-management/lcm_po_selection_config.js`.
-The current profile mapping assumes matching native Cost Category and Item names
-such as `LC - Freight`; replace the mapping entries with account-specific
-internal IDs when those IDs are confirmed.
+Internal IDs differ between accounts, so none are hardcoded. In each account:
+
+1. Before deploying, confirm that these existing objects are present and mean the
+   same thing: `customlist_lc_type` (with an active `Import` or `LC Bill (Import)`
+   option), `customlist_bill_type` (with `LC Bill`), `customlist_lc_status`,
+   `customlist_wmsse_ports`, `custbody12` (Vendor Bill `Bill Type`) and
+   `custbody_po_type` (PO type, with `Import`).
+2. Confirm that `customlist2527` is unused or is already the LCM Shipment Status
+   list. Its ID is auto-generated, so another account may use it for another list.
+3. `custbody_lc_number` and `custbody_ir_lc_master_ref` are optional.
+4. After deploying, set `LCM Journal Debit Account` and `LCM Journal Credit Account`
+   under Setup > Company > General Preferences > Custom Preferences. `Create Journal`
+   is blocked until both are set.
+5. Create the `LCM Cost Category Item Map` rows. SDF does not move record data.
+
+`npm run deploy` sends only the `landed-cost-management` script folder and
+`src/Objects`. The Import LC Master and invoice email scripts are uploaded
+separately with `suitecloud file:upload`.
 
 See `docs/lcm_po_selection_deployment.md` for complete deployment notes.
 

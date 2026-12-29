@@ -5,6 +5,28 @@
     <notifyadmins>F</notifyadmins>
     <notifyowner>F</notifyowner>
     <notifyuser>F</notifyuser>
+    <scriptcustomfields>
+        <scriptcustomfield scriptid="custscript_lcm_journal_debit_account">
+            <accesslevel>2</accesslevel>
+            <description>Posting account for LCM Journal debit lines. Create Journal is blocked while this is empty.</description>
+            <displaytype>NORMAL</displaytype>
+            <fieldtype>SELECT</fieldtype>
+            <label>LCM Journal Debit Account</label>
+            <selectrecordtype>-112</selectrecordtype>
+            <setting>COMPANY</setting>
+            <storevalue>T</storevalue>
+        </scriptcustomfield>
+        <scriptcustomfield scriptid="custscript_lcm_journal_credit_account">
+            <accesslevel>2</accesslevel>
+            <description>Posting account for LCM Journal credit lines. Create Journal is blocked while this is empty.</description>
+            <displaytype>NORMAL</displaytype>
+            <fieldtype>SELECT</fieldtype>
+            <label>LCM Journal Credit Account</label>
+            <selectrecordtype>-112</selectrecordtype>
+            <setting>COMPANY</setting>
+            <storevalue>T</storevalue>
+        </scriptcustomfield>
+    </scriptcustomfields>
     <scriptdeployments>
         <scriptdeployment scriptid="customdeploy_lcm_accounting_sl">
             <title>LCM Accounting Preview and Create</title>

@@ -21,14 +21,12 @@
       <feature required="true">MULTICURRENCY</feature>
     </features>
     <objects>
-      <object>customrecord_landed_cost_management</object>
       <object>customlist_lc_type</object>
-      <object>customrecord_lcmitems</object>
-      <object>customrecord_lcm_landed_cost</object>
       <object>customlist_bill_type</object>
       <object>customlist_wmsse_ports</object>
       <object>customlist_lc_status</object>
       <object>custbody12</object>
+      <object>custbody_po_type</object>
     </objects>
   </dependencies>
 </manifest>

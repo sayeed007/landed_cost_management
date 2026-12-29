@@ -136,10 +136,11 @@ define([], () => {
     },
   };
 
-  const ACCOUNT_CONSTANTS = {
-    // Temporary fixed account internal IDs; replace with approved LCM posting accounts.
-    journalDebitAccount: '1',
-    journalCreditAccount: '2',
+  // Company-preference parameters on customscript_lcm_accounting_sl. Each account sets its own
+  // posting accounts under Setup > Company > General Preferences > Custom Preferences.
+  const SCRIPT_PARAMETERS = {
+    journalDebitAccount: 'custscript_lcm_journal_debit_account',
+    journalCreditAccount: 'custscript_lcm_journal_credit_account',
   };
 
   const DEFAULTS = {
@@ -147,7 +148,6 @@ define([], () => {
     billLineTypeText: 'Item',
     billTypeText: 'LC Bill',
     importLcTypeText: 'Import',
-    importLcTypeId: '4',
     importLcTypeAliases: ['Import', 'LC Bill (Import)'],
     importPurchaseOrderTypeText: 'Import',
     shipmentStatusText: 'To Be Shipped',
@@ -173,7 +173,7 @@ define([], () => {
     SUBLISTS,
     SCRIPTS,
     TRANSACTION_FIELDS,
-    ACCOUNT_CONSTANTS,
+    SCRIPT_PARAMETERS,
     DEFAULTS,
     SHIPMENT_STATUS,
     DEBUG,

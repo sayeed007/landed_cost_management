@@ -11,8 +11,9 @@ define(
     './lcm_po_selection_config',
     './lcm_po_selection_lib',
     './lcm_shipment_status_lib',
+    'N/search',
   ],
-  (error, format, log, serverWidget, config, lib, shipmentStatus) => {
+  (error, format, log, serverWidget, config, lib, shipmentStatus, search) => {
   const { FIELDS, SUBLISTS } = config;
 
   function beforeLoad(context) {
@@ -307,15 +308,38 @@ define(
     return String(value === null || value === undefined ? '' : value);
   }
 
+  // The option's internal ID differs between accounts, so resolve it from the option name.
+  function findImportLcTypeId() {
+    const idsByName = {};
+    search
+      .create({
+        type: 'customlist_lc_type',
+        filters: [['isinactive', 'is', 'F']],
+        columns: ['name'],
+      })
+      .run()
+      .each((result) => {
+        idsByName[String(result.getValue({ name: 'name' }) || '').trim().toLowerCase()] = String(result.id);
+        return true;
+      });
+    return (
+      (config.DEFAULTS.importLcTypeAliases || [config.DEFAULTS.importLcTypeText])
+        .map((text) => idsByName[String(text).trim().toLowerCase()])
+        .find(Boolean) || ''
+    );
+  }
+
   function setImportLcType(rec) {
     const fieldId = FIELDS.landedCostManagement.lcType;
     const candidates = config.DEFAULTS.importLcTypeAliases || [config.DEFAULTS.importLcTypeText];
     let lastError;
 
     try {
-      rec.setValue({ fieldId, value: config.DEFAULTS.importLcTypeId });
+      const importLcTypeId = findImportLcTypeId();
+      if (!importLcTypeId) throw new Error('No active Import option was found in customlist_lc_type.');
+      rec.setValue({ fieldId, value: importLcTypeId });
       const appliedValue = String(rec.getValue({ fieldId }) || '').trim();
-      if (appliedValue === String(config.DEFAULTS.importLcTypeId)) {
+      if (appliedValue === importLcTypeId) {
         return {
           value: appliedValue,
           text: config.DEFAULTS.importLcTypeText,
@@ -363,10 +387,10 @@ define(
 
   function applyInitialLcType(context) {
     const fieldId = FIELDS.landedCostManagement.lcType;
-    let selectedValue = config.DEFAULTS.importLcTypeId;
+    let selectedValue = '';
     try {
       if (!context.newRecord.getValue({ fieldId })) {
-        selectedValue = setImportLcType(context.newRecord).value || selectedValue;
+        selectedValue = setImportLcType(context.newRecord).value;
       }
     } catch (recordError) {
       log.audit({
@@ -374,6 +398,8 @@ define(
         details: recordError.message || recordError,
       });
     }
+    // An empty default would blank a value the record already holds; beforeSubmit still enforces Import.
+    if (!selectedValue) return;
 
     try {
       const field = context.form.getField({ id: fieldId });
