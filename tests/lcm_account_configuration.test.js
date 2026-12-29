@@ -66,3 +66,23 @@ test('the LC Type form default never blanks an existing value', () => {
   ue.applyInitialLcType(context(lcRecord()));
   assert.equal(field.defaultValue, '9');
 });
+
+function costCategoryLine(options) {
+  const line = {};
+  const bill = {
+    setCurrentSublistValue: ({ fieldId, value }) => {
+      if (!options) throw new Error('field not on form');
+      line[fieldId] = value;
+    },
+    getCurrentSublistText: ({ fieldId }) => options[line[fieldId]] || '',
+  };
+  const lib = load('lcm_accounting_lib.js', 'setOptionalVendorBillLineCostCategory,', [{}, {}, {}, {}, config, {}, {}]);
+  lib.setOptionalVendorBillLineCostCategory(bill, { costCategory: '19', costCategoryText: 'LC Amendment Charge' });
+  return line.custcol38;
+}
+
+test('the account Cost Category column is filled only when it lists the same category', () => {
+  assert.equal(costCategoryLine({ 19: 'LC Amendment Charge' }), '19');
+  assert.equal(costCategoryLine({ 19: 'Something Else' }), '');
+  assert.equal(costCategoryLine(null), undefined);
+});

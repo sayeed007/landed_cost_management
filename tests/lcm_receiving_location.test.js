@@ -13,7 +13,7 @@ function fakeRecord(values, lines = []) {
   };
 }
 
-function fixture(location = '8', plannedLocation = '') {
+function fixture(location = '8', plannedLocation = '', persistedReceiptId = '') {
   const row = {
     id: '165', purchaseOrderId: '100', itemId: '207', poLineKey: '100:501',
     quantity: 5, receivingLocation: plannedLocation, itemReceiptId: '',
@@ -31,7 +31,9 @@ function fixture(location = '8', plannedLocation = '') {
         Type: { PURCHASE_ORDER: 'purchaseorder', ITEM_RECEIPT: 'itemreceipt' },
         load: ({ type }) => type === 'purchaseorder' ? po : receipt,
         submitFields: ({ id, values }) => { writes.push({ id, values }); },
-      }, {}, {
+      }, {
+        lookupFields: () => ({ receipt: persistedReceiptId ? [{ value: persistedReceiptId }] : [] }),
+      }, {
         RECORDS: { lcmItems: 'lcmitem' },
         FIELDS: { lcmItems: { itemReceipt: 'receipt', receivingLocation: 'location' } },
         TRANSACTION_FIELDS: { itemReceipt: { lcmManagement: 'management', sourceKey: 'marker' } },
@@ -68,6 +70,12 @@ test('saved receipt location and link are written together to the matching LCM r
   assert.equal(JSON.stringify(writes), JSON.stringify([
     { id: '165', values: { receipt: '200', location: '8' } },
   ]));
+});
+
+test('a stale caller does not relink a row that the receipt afterSubmit already linked', () => {
+  const { accounting, row, writes } = fixture('8', '5', '200');
+  accounting.linkLcmItemsToItemReceipt([row], '200');
+  assert.equal(writes.length, 0);
 });
 
 test('location stays locked after linking and during saved-receipt finalization retries', () => {

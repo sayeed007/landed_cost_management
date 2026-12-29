@@ -189,6 +189,7 @@ Implemented behavior:
 - Line descriptions are merged part by part on `; `, so appending a row or repairing a Bill more than once cannot keep growing the description with memos it already contains.
 - Each Vendor Bill create/append logs `LCM Vendor Bill source merge plan` (the source rows behind each generated line and the computed merge key) and `LCM Vendor Bill existing line match` (which existing lines matched, why, and the before/after amounts). These are the first things to read when a Bill has more lines than expected.
 - Generated Vendor Bills set body field `custbody12` to `LC Bill`.
+- Generated Vendor Bill lines copy the native Landed Cost Category into the account column `custcol38` (`Cost Category`), which is mandatory on the `Digital Vendor Bill` form. The column is optional for LCM: it is skipped when absent, and cleared when it does not read back as the same category.
 - Generated Vendor Bills set Bill `Landed Cost > Cost Allocation Method` from the Landed Cost row `Allocation Method`; the LCM default is `Value`.
 - `Cost Allocation Method` is a **body** field, so one explicit append target has exactly one of them. Default new-Bill routing separates rows by effective Allocation Method. Landed Cost rows explicitly routed to the same target Bill that disagree about the Allocation Method are refused and the preview names both methods and the affected rows.
 - Bill rows always create Vendor Bill `item` lines. The old `Bill Line Type` field is hidden and fixed to `Item`.

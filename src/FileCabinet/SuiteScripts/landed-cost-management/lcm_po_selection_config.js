@@ -122,6 +122,9 @@ define([], () => {
       // append can tell its own lines apart from anything else on the Bill.
       // Deployed as src/Objects/custcol_lcm_source_key.xml.
       sourceKey: 'custcol_lcm_source_key',
+      // Account-specific "Cost Category" column, mandatory on some Vendor Bill forms. Optional:
+      // skipped where it is absent or does not list the same Cost Categories.
+      costCategory: 'custcol38',
     },
     itemReceipt: {
       lcmManagement: 'custbody_lcm_ir_management',

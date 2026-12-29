@@ -2236,6 +2236,8 @@ define(
   // source, and one without its marker can never be recognised again, so a line missing
   // either is not worth committing.
   function applyVendorBillCostLineIdentity(bill, row) {
+    setOptionalVendorBillLineCostCategory(bill, row);
+
     // Category first: it is what NetSuite re-sources when item, rate or amount change, so it
     // has to go on after those. The marker is a plain text column and does not re-source.
     if (!setVendorBillLineCostCategory(bill, row)) return describeUntaggedCostLine(row);
@@ -2518,6 +2520,26 @@ define(
       `the Cost Category is of type Landed Cost; and LC Cost Item ${row.billItemText || row.billItem} is a ` +
       'non-inventory, service, or other-charge item rather than an inventory item.'
     );
+  }
+
+  // Mirrors the native Cost Category into the account's own column. The auto-numbered ID can
+  // be a different field in another account, so a value that does not read back as the same
+  // category is cleared again.
+  function setOptionalVendorBillLineCostCategory(bill, row) {
+    const fieldId = TRANSACTION_FIELDS.vendorBillLine.costCategory;
+    if (!fieldId || !setCurrentSublistFieldByValueOrText(bill, 'item', fieldId, [row.costCategory], [])) return;
+    let appliedText = '';
+    try {
+      appliedText = bill.getCurrentSublistText({ sublistId: 'item', fieldId });
+    } catch (error) {
+      // An unreadable value is treated as a mismatch.
+    }
+    if (normalizeChoice(appliedText) && normalizeChoice(appliedText) === normalizeChoice(row.costCategoryText)) return;
+    try {
+      bill.setCurrentSublistValue({ sublistId: 'item', fieldId, value: '' });
+    } catch (error) {
+      log.audit({ title: 'LCM optional Cost Category column not cleared', details: error.message || error });
+    }
   }
 
   function setVendorBillLineCostCategory(bill, row) {
@@ -4430,6 +4452,13 @@ define(
     return Object.keys(byId).map((id) => byId[id]);
   }
 
+  function lookupLinkedItemReceiptId(lcmItemId) {
+    const fieldId = FIELDS.lcmItems.itemReceipt;
+    const value = search.lookupFields({ type: RECORDS.lcmItems, id: lcmItemId, columns: [fieldId] })[fieldId];
+    const selected = Array.isArray(value) ? value[0] && value[0].value : value;
+    return normalizeValue(selected).trim();
+  }
+
   function linkLcmItemsToItemReceipt(rows, itemReceiptId) {
     const receiptId = String(itemReceiptId);
     const context = loadItemReceiptLinkContext(receiptId);
@@ -4439,7 +4468,9 @@ define(
     const changed = [];
     try {
       (rows || []).forEach((row) => {
-        const previousReceiptId = normalizeValue(row.itemReceiptId).trim();
+        // The receipt's own afterSubmit may have linked this row after the caller read it.
+        const previousReceiptId =
+          normalizeValue(row.itemReceiptId).trim() || lookupLinkedItemReceiptId(row.id);
         if (previousReceiptId === receiptId) return;
         const sourceLine = resolvePurchaseOrderLine(row, context.purchaseOrderId, poLinesByKey);
         const receiptLine = findTransformedItemReceiptLine(context.receipt, sourceLine);
